@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/external_player.dart';
@@ -44,6 +45,9 @@ class _DetailPageState extends State<DetailPage> {
   bool _descriptionExpanded = false;
   bool _autoPlayHandled = false;
   bool _openingExternal = false;
+
+  /// 选集区横向滑动的累计位移，用于判断是「滑动切线路」还是误触。
+  double _dragDx = 0;
 
   @override
   void initState() {
@@ -428,6 +432,15 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 切到相邻线路：横向滑动、线路标签、左右箭头都走这里。
+  void _switchGroup(List<PlaySourceGroup> groups, int current, int delta) {
+    if (groups.length <= 1 || delta == 0) return;
+    final next = (current + delta).clamp(0, groups.length - 1).toInt();
+    if (next == current) return;
+    HapticFeedback.selectionClick();
+    setState(() => _groupIndex = next);
+  }
+
   Widget _buildEpisodes(
     BuildContext context, {
     required VodItem vod,
@@ -436,60 +449,142 @@ class _DetailPageState extends State<DetailPage> {
     required String? historyEpisodeUrl,
   }) {
     final group = groups[groupIndex];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Divider(height: 24),
-          Row(
-            children: [
-              const Text(
-                '选集',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '共 ${group.episodes.length} 集',
-                style:
-                    TextStyle(fontSize: 12, color: context.palette.textFaint),
+    final canSwipe = groups.length > 1;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: (_) => _dragDx = 0,
+      onHorizontalDragUpdate: (details) => _dragDx += details.delta.dx,
+      onHorizontalDragEnd: (details) {
+        final dx = _dragDx;
+        _dragDx = 0;
+        if (!canSwipe) return;
+        final velocity = details.primaryVelocity ?? 0;
+        // 快速甩动看速度，慢速拖动看累计位移，避免「轻轻一蹭就跳线路」。
+        var delta = 0;
+        if (dx <= -60 || velocity <= -300) {
+          delta = 1; // 向左滑 → 下一条线路
+        } else if (dx >= 60 || velocity >= 300) {
+          delta = -1; // 向右滑 → 上一条线路
+        }
+        _switchGroup(groups, groupIndex, delta);
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Divider(height: 24),
+            Row(
+              children: [
+                const Text(
+                  '选集',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '共 ${group.episodes.length} 集',
+                  style:
+                      TextStyle(fontSize: 12, color: context.palette.textFaint),
+                ),
+                const Spacer(),
+                if (canSwipe)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.swipe_rounded,
+                          size: 13, color: context.palette.textFaint),
+                      const SizedBox(width: 4),
+                      Text(
+                        '左右滑动切线路',
+                        style: TextStyle(
+                            fontSize: 11, color: context.palette.textFaint),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+            if (canSwipe) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 38,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: groups.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, i) => Center(
+                          child: ChoiceChip(
+                            label: Text(groups[i].from),
+                            selected: i == groupIndex,
+                            onSelected: (_) => setState(() => _groupIndex = i),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    // 线路多、标签被挤到屏外时，用箭头也能切，不只能靠滑
+                    _LineArrow(
+                      icon: Icons.chevron_left_rounded,
+                      enabled: groupIndex > 0,
+                      onTap: () => _switchGroup(groups, groupIndex, -1),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Text(
+                        '${groupIndex + 1}/${groups.length}',
+                        style: TextStyle(
+                            fontSize: 11, color: context.palette.textFaint),
+                      ),
+                    ),
+                    _LineArrow(
+                      icon: Icons.chevron_right_rounded,
+                      enabled: groupIndex < groups.length - 1,
+                      onTap: () => _switchGroup(groups, groupIndex, 1),
+                    ),
+                  ],
+                ),
               ),
             ],
-          ),
-          if (groups.length > 1) ...[
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 38,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: groups.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, i) => Center(
-                  child: ChoiceChip(
-                    label: Text(groups[i].from),
-                    selected: i == groupIndex,
-                    onSelected: (_) => setState(() => _groupIndex = i),
-                  ),
+            const SizedBox(height: 14),
+            // 换线路时选集整体做一次横向淡入，让人一眼看出「已经换线路了」
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.topLeft,
+                children: [...previous, if (current != null) current],
+              ),
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0.04, 0),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
                 ),
+              ),
+              child: Wrap(
+                key: ValueKey<String>('episodes-$groupIndex'),
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (var i = 0; i < group.episodes.length; i++)
+                    _EpisodeButton(
+                      label: group.episodes[i].name,
+                      highlight: historyEpisodeUrl != null &&
+                          group.episodes[i].url == historyEpisodeUrl,
+                      onTap: () => _openPlayer(vod, group, i),
+                    ),
+                ],
               ),
             ),
+            const SizedBox(height: 8),
           ],
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (var i = 0; i < group.episodes.length; i++)
-                _EpisodeButton(
-                  label: group.episodes[i].name,
-                  highlight: historyEpisodeUrl != null &&
-                      group.episodes[i].url == historyEpisodeUrl,
-                  onTap: () => _openPlayer(vod, group, i),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ],
+        ),
       ),
     );
   }
@@ -617,6 +712,36 @@ class _InfoRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _LineArrow extends StatelessWidget {
+  const _LineArrow({
+    required this.icon,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkResponse(
+      onTap: enabled ? onTap : null,
+      radius: 18,
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Icon(
+          icon,
+          size: 20,
+          color: enabled
+              ? context.palette.textSecondary
+              : context.palette.textFaint.withOpacity(0.4),
+        ),
       ),
     );
   }
