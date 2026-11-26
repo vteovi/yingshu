@@ -227,22 +227,26 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
       extendBodyBehindAppBar: true,
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(child: _buildHeader(context, vod)),
-          SliverToBoxAdapter(child: _buildInfo(context, vod)),
-          if (groups.isNotEmpty)
-            SliverToBoxAdapter(
-              child: _buildEpisodes(
-                context,
-                vod: vod,
-                groups: groups,
-                groupIndex: groupIndex,
-                historyEpisodeUrl: history?.episodeUrl,
+      body: _withGroupSwipe(
+        groups: groups,
+        groupIndex: groupIndex,
+        child: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(child: _buildHeader(context, vod)),
+            SliverToBoxAdapter(child: _buildInfo(context, vod)),
+            if (groups.isNotEmpty)
+              SliverToBoxAdapter(
+                child: _buildEpisodes(
+                  context,
+                  vod: vod,
+                  groups: groups,
+                  groupIndex: groupIndex,
+                  historyEpisodeUrl: history?.episodeUrl,
+                ),
               ),
-            ),
-          const SliverToBoxAdapter(child: SizedBox(height: 24)),
-        ],
+            const SliverToBoxAdapter(child: SizedBox(height: 24)),
+          ],
+        ),
       ),
       bottomNavigationBar: _buildBottomBar(
         context,
@@ -441,6 +445,47 @@ class _DetailPageState extends State<DetailPage> {
     setState(() => _groupIndex = next);
   }
 
+  void _handleSwipeStart() => _dragDx = 0;
+
+  void _handleSwipeUpdate(DragUpdateDetails details) =>
+      _dragDx += details.delta.dx;
+
+  void _handleSwipeEnd(
+    List<PlaySourceGroup> groups,
+    int groupIndex,
+    DragEndDetails details,
+  ) {
+    final dx = _dragDx;
+    _dragDx = 0;
+    if (groups.length <= 1) return;
+    final velocity = details.primaryVelocity ?? 0;
+    // 快速甩动看速度，慢速拖动看累计位移，避免「轻轻一蹭就跳线路」。
+    var delta = 0;
+    if (dx <= -60 || velocity <= -300) {
+      delta = 1; // 向左滑 → 下一条线路
+    } else if (dx >= 60 || velocity >= 300) {
+      delta = -1; // 向右滑 → 上一条线路
+    }
+    _switchGroup(groups, groupIndex, delta);
+  }
+
+  /// 整页横向滑动都能切线路：海报、简介、选集都一样响应。
+  Widget _withGroupSwipe({
+    required List<PlaySourceGroup> groups,
+    required int groupIndex,
+    required Widget child,
+  }) {
+    if (groups.length <= 1) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: (_) => _handleSwipeStart(),
+      onHorizontalDragUpdate: _handleSwipeUpdate,
+      onHorizontalDragEnd: (details) =>
+          _handleSwipeEnd(groups, groupIndex, details),
+      child: child,
+    );
+  }
+
   Widget _buildEpisodes(
     BuildContext context, {
     required VodItem vod,
@@ -450,24 +495,8 @@ class _DetailPageState extends State<DetailPage> {
   }) {
     final group = groups[groupIndex];
     final canSwipe = groups.length > 1;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: (_) => _dragDx = 0,
-      onHorizontalDragUpdate: (details) => _dragDx += details.delta.dx,
-      onHorizontalDragEnd: (details) {
-        final dx = _dragDx;
-        _dragDx = 0;
-        if (!canSwipe) return;
-        final velocity = details.primaryVelocity ?? 0;
-        // 快速甩动看速度，慢速拖动看累计位移，避免「轻轻一蹭就跳线路」。
-        var delta = 0;
-        if (dx <= -60 || velocity <= -300) {
-          delta = 1; // 向左滑 → 下一条线路
-        } else if (dx >= 60 || velocity >= 300) {
-          delta = -1; // 向右滑 → 上一条线路
-        }
-        _switchGroup(groups, groupIndex, delta);
-      },
+    return SizedBox(
+      width: double.infinity,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Column(
