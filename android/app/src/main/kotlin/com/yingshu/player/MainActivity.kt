@@ -274,7 +274,7 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * 多种 mime 组合：正规播放器声明 video/*，m3u8 播放器常只声明
+     * 多种 mime 组合：正规播放器声明 video 通配 mime，m3u8 播放器常只声明
      * application/x-mpegURL，浏览器之类只认 scheme，所以都试一遍。
      */
     private fun videoViewIntents(url: String, title: String): List<Intent> {
