@@ -182,6 +182,11 @@ class AppState extends ChangeNotifier {
   /// 默认关闭 = 底部显示「加载更多」，由用户点；打开 = 滑到底自动续页。
   bool _autoLoadMore = false;
 
+  /// 设置里预先指定的外部播放器（Android 包名）。空 = 每次弹系统选择器。
+  /// label 只用于设置页显示，应用卸载后仍能看出之前选的是哪个。
+  String _externalPlayerPackage = '';
+  String _externalPlayerLabel = '';
+
   CmsApi get api => _api;
   String get userAgent => _userAgent;
   bool get autoPlayNext => _autoPlayNext;
@@ -195,6 +200,8 @@ class AppState extends ChangeNotifier {
   bool get showViewSwitch => _showViewSwitch;
   bool get showSpeedMeter => _showSpeedMeter;
   bool get autoLoadMore => _autoLoadMore;
+  String get externalPlayerPackage => _externalPlayerPackage;
+  String get externalPlayerLabel => _externalPlayerLabel;
 
   /// 兼容旧调用：横向卡片 = 海报样式选了「横向」
   bool get landscapeCard => _posterMode == PosterMode.landscape;
@@ -326,6 +333,10 @@ class AppState extends ChangeNotifier {
     _autoLoadMore = settings['autoLoadMore'] is bool
         ? settings['autoLoadMore'] as bool
         : false;
+    _externalPlayerPackage =
+        (settings['externalPlayerPackage'] ?? '').toString().trim();
+    _externalPlayerLabel =
+        (settings['externalPlayerLabel'] ?? '').toString().trim();
     // 新设置只有 posterMode 一个键；老版本存档里是
     // posterLayout(规整/原始比例) + landscapeCard(开关)，这里做一次迁移
     if (settings.containsKey('posterMode')) {
@@ -1145,6 +1156,15 @@ class AppState extends ChangeNotifier {
         _autoLoadMore = settings['autoLoadMore'] as bool;
         appliedSettings++;
       }
+      // 外部播放器是本机应用，跨设备恢复时包名可能不存在，但照备份
+      // 还原更符合「恢复成那份配置」的本意，选错了用户可以在设置里重选。
+      if (settings.containsKey('externalPlayerPackage')) {
+        _externalPlayerPackage =
+            (settings['externalPlayerPackage'] ?? '').toString().trim();
+        _externalPlayerLabel =
+            (settings['externalPlayerLabel'] ?? '').toString().trim();
+        appliedSettings++;
+      }
     }
 
     var addedKeywords = 0;
@@ -1261,6 +1281,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 指定外部播放器：包名为空表示回到「每次弹系统选择器」。
+  Future<void> setExternalPlayer(String package, String label) async {
+    final nextPackage = package.trim();
+    final nextLabel = label.trim();
+    if (_externalPlayerPackage == nextPackage &&
+        _externalPlayerLabel == nextLabel) {
+      return;
+    }
+    _externalPlayerPackage = nextPackage;
+    _externalPlayerLabel = nextLabel;
+    await _persistSettings();
+    notifyListeners();
+  }
+
   // ---------------------------------------------------------------- 搜索记录
   Future<void> addSearchHistory(String keyword) async {
     final value = keyword.trim();
@@ -1313,6 +1347,8 @@ class AppState extends ChangeNotifier {
         'showViewSwitch': _showViewSwitch,
         'showSpeedMeter': _showSpeedMeter,
         'autoLoadMore': _autoLoadMore,
+        'externalPlayerPackage': _externalPlayerPackage,
+        'externalPlayerLabel': _externalPlayerLabel,
         // 一次性迁移标记：见 init() 里对 showViewSwitch 默认值的处理
         'viewSwitchDefaultFixed': true,
       };

@@ -154,13 +154,25 @@ class _DetailPageState extends State<DetailPage> {
         userAgent: app.userAgent,
       );
       if (!mounted) return;
-      await ExternalPlayer.open(url, title: '${vod.name} · ${episode.name}');
+      final pkg = app.externalPlayerPackage;
+      final status = await ExternalPlayer.open(
+        url,
+        title: '${vod.name} · ${episode.name}',
+        package: pkg.isEmpty ? null : pkg,
+      );
       if (!mounted) return;
+      final label = app.externalPlayerLabel.isEmpty ? '已选播放器' : app.externalPlayerLabel;
+      final message = switch (status) {
+        'ok' => pkg.isEmpty ? '已交给系统选择播放器：$url' : '已用 $label 打开：$url',
+        'no_player' => '「$label」打不开这个地址，请到设置 → 外部播放器里重选一个',
+        'no_app' => '设备上没有能播放视频的应用，请先安装 VLC / MX Player 等播放器',
+        _ => '打开外部播放器失败，请重试',
+      };
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            content: Text('已交给系统选择播放器：$url'),
+            content: Text(message),
             duration: const Duration(seconds: 4),
           ),
         );
@@ -724,7 +736,9 @@ class _DetailPageState extends State<DetailPage> {
             ),
             const SizedBox(width: 8),
             IconButton.filledTonal(
-              tooltip: '用第三方播放器打开',
+              tooltip: app.externalPlayerPackage.isEmpty
+                  ? '用第三方播放器打开'
+                  : '用 ${app.externalPlayerLabel.isEmpty ? '已选播放器' : app.externalPlayerLabel} 打开',
               onPressed: (groups.isEmpty || _openingExternal)
                   ? null
                   : () => _openExternal(

@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/constants.dart';
+import '../core/external_player.dart';
 import '../core/file_export.dart';
 import '../state/app_state.dart';
 import 'lan_sync_page.dart';
@@ -250,6 +253,22 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.play_circle_outline),
+                title: const Text('外部播放器'),
+                subtitle: Text(
+                  app.externalPlayerPackage.isEmpty
+                      ? '系统选择器：每次点「外部播放」时挑应用'
+                      : '${app.externalPlayerLabel.isEmpty ? app.externalPlayerPackage : app.externalPlayerLabel}'
+                          ' · 点「外部播放」直接调起它',
+                  style: TextStyle(
+                      fontSize: 12, color: context.palette.textSecondary),
+                ),
+                trailing:
+                    Icon(Icons.chevron_right, color: context.palette.textFaint),
+                onTap: () => _pickExternalPlayer(context, app),
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
               SwitchListTile(
@@ -555,6 +574,31 @@ class SettingsPage extends StatelessWidget {
     if (result != null) await app.setUserAgent(result);
   }
 
+  /// 选择外部播放器：第一项是「系统选择器」，后面是设备上能播视频的应用。
+  /// 选中某个应用后，「外部播放」不再弹系统选择器，直接调起它。
+  Future<void> _pickExternalPlayer(BuildContext context, AppState app) async {
+    if (!Platform.isAndroid) {
+      _snack(context, '当前平台不支持指定外部播放器');
+      return;
+    }
+    final picked = await showDialog<ExternalPlayerInfo>(
+      context: context,
+      builder: (_) => _ExternalPlayerPicker(
+        currentPackage: app.externalPlayerPackage,
+        currentLabel: app.externalPlayerLabel,
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    await app.setExternalPlayer(picked.package, picked.label);
+    if (!context.mounted) return;
+    _snack(
+      context,
+      picked.package.isEmpty
+          ? '已恢复为每次弹系统选择器'
+          : '外部播放器已设为 ${picked.label}',
+    );
+  }
+
   Future<void> _backup(BuildContext context, AppState app) async {
     final now = DateTime.now();
     final stamp = '${now.year}'
@@ -704,6 +748,136 @@ class _Card extends StatelessWidget {
         border: Border.all(color: context.palette.border),
       ),
       child: Column(children: children),
+    );
+  }
+}
+
+/// 选择 Android 外部播放器：第一项是「系统选择器」（每次弹窗挑应用），
+/// 后面是原生查到的、能接住视频地址的应用。点一项即选中并返回。
+class _ExternalPlayerPicker extends StatefulWidget {
+  const _ExternalPlayerPicker({
+    required this.currentPackage,
+    required this.currentLabel,
+  });
+
+  final String currentPackage;
+  final String currentLabel;
+
+  @override
+  State<_ExternalPlayerPicker> createState() => _ExternalPlayerPickerState();
+}
+
+class _ExternalPlayerPickerState extends State<_ExternalPlayerPicker> {
+  List<ExternalPlayerInfo> _players = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final players = await ExternalPlayer.listPlayers();
+    if (!mounted) return;
+    setState(() {
+      _players = players;
+      _loading = false;
+    });
+  }
+
+  Widget _option({
+    required String value,
+    required String title,
+    String? subtitle,
+    required ExternalPlayerInfo result,
+  }) {
+    final checked = widget.currentPackage == value;
+    return ListTile(
+      leading: Icon(
+        checked ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+        size: 20,
+        color: checked ? Theme.of(context).colorScheme.primary : null,
+      ),
+      title: Text(title),
+      subtitle: subtitle == null
+          ? null
+          : Text(subtitle,
+              style: TextStyle(
+                  fontSize: 12, color: context.palette.textSecondary)),
+      onTap: () => Navigator.of(context).pop(result),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = widget.currentPackage;
+    final rows = <Widget>[
+      _option(
+        value: '',
+        title: '系统选择器',
+        subtitle: '每次点「外部播放」时弹出应用列表让你挑',
+        result: const ExternalPlayerInfo(package: '', label: '系统选择器'),
+      ),
+    ];
+
+    // 之前选的应用如果卸载了，列表里不会再有它；仍留一项让用户看见
+    // 「当前选的是谁」并能显式改回系统选择器。
+    if (!_loading &&
+        selected.isNotEmpty &&
+        !_players.any((item) => item.package == selected)) {
+      final label = widget.currentLabel.isEmpty ? selected : widget.currentLabel;
+      rows.add(
+        _option(
+          value: selected,
+          title: label,
+          subtitle: '当前选择 · 设备上没找到，可能已卸载',
+          result: ExternalPlayerInfo(package: selected, label: label),
+        ),
+      );
+    }
+
+    for (final player in _players) {
+      rows.add(
+        _option(
+          value: player.package,
+          title: player.label,
+          result: player,
+        ),
+      );
+    }
+
+    return AlertDialog(
+      title: const Text('外部播放器'),
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 420,
+          maxHeight: MediaQuery.of(context).size.height * 0.7,
+        ),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: _loading
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                )
+              : SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+                ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+      ],
     );
   }
 }

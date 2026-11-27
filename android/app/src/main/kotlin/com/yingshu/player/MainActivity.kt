@@ -37,17 +37,19 @@ class MainActivity : FlutterActivity() {
                     "open" -> {
                         val url = call.argument<String>("url")
                         val title = call.argument<String>("title") ?: "用其他播放器打开"
+                        val pkg = call.argument<String>("package") ?: ""
                         if (url.isNullOrBlank()) {
                             result.error("bad_args", "url is empty", null)
                         } else {
                             try {
-                                openExternal(url, title)
-                                result.success(true)
+                                result.success(openExternal(url, title, pkg))
                             } catch (e: Exception) {
                                 result.error("failed", e.message ?: "no player found", null)
                             }
                         }
                     }
+                    // 设置页要列出「能接住视频地址」的应用，供用户预先指定
+                    "listExternalPlayers" -> result.success(listExternalPlayers())
                     else -> result.notImplemented()
                 }
             }
@@ -235,15 +237,95 @@ class MainActivity : FlutterActivity() {
     }
 
     /** 交给系统选播放器：VLC / MX Player / 系统播放器都会出现在候选里。 */
-    private fun openExternal(url: String, title: String) {
-        val uri = Uri.parse(url)
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "video/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            putExtra("title", title)
+    private fun openExternal(url: String, title: String, targetPackage: String): String {
+        val intents = videoViewIntents(url, title)
+
+        // 用户在设置里指定了播放器：直接调起它，不再弹系统选择器
+        if (targetPackage.isNotBlank()) {
+            if (targetPackage == packageName) return "no_player"
+            for (intent in intents) {
+                @Suppress("DEPRECATION")
+                val matched = packageManager.queryIntentActivities(intent, 0)
+                    .any { it.activityInfo.packageName == targetPackage }
+                if (!matched) continue
+                return try {
+                    startActivity(Intent(intent).apply { setPackage(targetPackage) })
+                    "ok"
+                } catch (e: Exception) {
+                    "no_player"
+                }
+            }
+            // 指定了但接不住这个地址：明确告诉用户去设置里重选，不静默退回选择器
+            return "no_player"
         }
-        val chooser = Intent.createChooser(viewIntent, "选择播放器")
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(chooser)
+
+        for (intent in intents) {
+            @Suppress("DEPRECATION")
+            val matched = packageManager.queryIntentActivities(intent, 0).isNotEmpty()
+            if (!matched) continue
+            return try {
+                startActivity(Intent.createChooser(intent, "选择播放器"))
+                "ok"
+            } catch (e: Exception) {
+                "error"
+            }
+        }
+        return "no_app"
+    }
+
+    /**
+     * 多种 mime 组合：正规播放器声明 video/*，m3u8 播放器常只声明
+     * application/x-mpegURL，浏览器之类只认 scheme，所以都试一遍。
+     */
+    private fun videoViewIntents(url: String, title: String): List<Intent> {
+        val uri = Uri.parse(url)
+        val mimes = listOf(
+            "video/*",
+            "application/x-mpegURL",
+            "application/vnd.apple.mpegurl",
+            "*/*"
+        )
+        val intents = mimes.map { mime ->
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (title.isNotBlank()) putExtra("title", title)
+            }
+        }.toMutableList()
+        intents.add(
+            Intent(Intent.ACTION_VIEW).apply {
+                setData(uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (title.isNotBlank()) putExtra("title", title)
+            }
+        )
+        return intents
+    }
+
+    /**
+     * 列出设备上能接住视频地址的应用（设置页「外部播放器」用）。
+     * Android 11+ 的包可见性靠 manifest 的 queries 放行；这里按同一组
+     * mime / scheme 查询并去重，按应用名排序。
+     */
+    private fun listExternalPlayers(): List<Map<String, String>> {
+        val found = LinkedHashMap<String, String>()
+        val sample = "http://example.com/video.m3u8"
+        for (intent in videoViewIntents(sample, "")) {
+            @Suppress("DEPRECATION")
+            val matches = packageManager.queryIntentActivities(intent, 0)
+            for (info in matches) {
+                val pkg = info.activityInfo.packageName
+                if (pkg.isBlank() || pkg == packageName || found.containsKey(pkg)) continue
+                val label = try {
+                    info.loadLabel(packageManager).toString()
+                } catch (e: Exception) {
+                    ""
+                }
+                found[pkg] = label.ifBlank { pkg }
+            }
+        }
+        return found.entries
+            .sortedBy { it.value.lowercase() }
+            .map { mapOf("package" to it.key, "label" to it.value) }
     }
 }
