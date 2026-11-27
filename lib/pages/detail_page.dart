@@ -458,7 +458,7 @@ class _DetailPageState extends State<DetailPage> {
     _revealGroupChip(next);
   }
 
-  /// 把当前线路标签滚进可视区；只动标签条本身，不牵动整页的纵向滚动。
+  /// 把当前线路标签滚到标签条正中间；到头/到尾时受滚动范围限制自然停在边上。
   void _revealGroupChip(int index) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_groupScroll.hasClients) return;
@@ -470,20 +470,14 @@ class _DetailPageState extends State<DetailPage> {
       if (chipBox == null || barBox == null) return;
       if (!chipBox.hasSize || !barBox.hasSize) return;
 
-      const edge = 10.0;
       final left = chipBox.localToGlobal(Offset.zero, ancestor: barBox).dx;
-      final right = left + chipBox.size.width;
-      final width = barBox.size.width;
+      final center = left + chipBox.size.width / 2;
+      final barWidth = barBox.size.width;
       final position = _groupScroll.position;
-      double target = position.pixels;
-      if (left < edge) {
-        target = position.pixels + left - edge;
-      } else if (right > width - edge) {
-        target = position.pixels + right - (width - edge);
-      } else {
-        return; // 已经完整可见，不用动
-      }
+      // 让标签中心对齐可视区中心；clamp 负责在首尾两端停在边界
+      var target = position.pixels + center - barWidth / 2;
       target = target.clamp(position.minScrollExtent, position.maxScrollExtent);
+      if ((target - position.pixels).abs() < 1.5) return;
       _groupScroll.animateTo(
         target,
         duration: const Duration(milliseconds: 220),
