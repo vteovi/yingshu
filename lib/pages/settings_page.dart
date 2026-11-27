@@ -581,9 +581,16 @@ class SettingsPage extends StatelessWidget {
       _snack(context, '当前平台不支持指定外部播放器');
       return;
     }
-    final picked = await showDialog<ExternalPlayerInfo>(
+    final picked = await showModalBottomSheet<ExternalPlayerInfo>(
       context: context,
-      builder: (_) => _ExternalPlayerPicker(
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: context.palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _ExternalPlayerSheet(
         currentPackage: app.externalPlayerPackage,
         currentLabel: app.externalPlayerLabel,
       ),
@@ -752,10 +759,10 @@ class _Card extends StatelessWidget {
   }
 }
 
-/// 选择 Android 外部播放器：第一项是「系统选择器」（每次弹窗挑应用），
-/// 后面是原生查到的、能接住视频地址的应用。点一项即选中并返回。
-class _ExternalPlayerPicker extends StatefulWidget {
-  const _ExternalPlayerPicker({
+/// 选择 Android 外部播放器（底部弹出）：第一项是「系统选择器」（每次弹窗
+/// 挑应用），后面是原生查到的、能接住视频地址的应用。点一项即选中并返回。
+class _ExternalPlayerSheet extends StatefulWidget {
+  const _ExternalPlayerSheet({
     required this.currentPackage,
     required this.currentLabel,
   });
@@ -764,10 +771,10 @@ class _ExternalPlayerPicker extends StatefulWidget {
   final String currentLabel;
 
   @override
-  State<_ExternalPlayerPicker> createState() => _ExternalPlayerPickerState();
+  State<_ExternalPlayerSheet> createState() => _ExternalPlayerSheetState();
 }
 
-class _ExternalPlayerPickerState extends State<_ExternalPlayerPicker> {
+class _ExternalPlayerSheetState extends State<_ExternalPlayerSheet> {
   List<ExternalPlayerInfo> _players = const [];
   bool _loading = true;
 
@@ -786,26 +793,94 @@ class _ExternalPlayerPickerState extends State<_ExternalPlayerPicker> {
     });
   }
 
+  /// 单个选项：圆角卡片 + 左侧圆形图标 + 右侧勾选，选中时整卡高亮描边。
   Widget _option({
     required String value,
     required String title,
     String? subtitle,
+    String? packageName,
     required ExternalPlayerInfo result,
   }) {
     final checked = widget.currentPackage == value;
-    return ListTile(
-      leading: Icon(
-        checked ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-        size: 20,
-        color: checked ? Theme.of(context).colorScheme.primary : null,
+    final primary = Theme.of(context).colorScheme.primary;
+    final palette = context.palette;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: checked ? primary.withValues(alpha: 0.12) : palette.surfaceHigh,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => Navigator.of(context).pop(result),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: checked ? primary : palette.border,
+                width: checked ? 1.2 : 1,
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: checked
+                        ? primary.withValues(alpha: 0.18)
+                        : palette.background,
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Icon(
+                    packageName == null
+                        ? Icons.apps_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 20,
+                    color: checked ? primary : palette.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight:
+                              checked ? FontWeight.w600 : FontWeight.w400,
+                        ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (checked) ...[
+                  const SizedBox(width: 8),
+                  Icon(Icons.check_circle_rounded, size: 20, color: primary),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
-      title: Text(title),
-      subtitle: subtitle == null
-          ? null
-          : Text(subtitle,
-              style: TextStyle(
-                  fontSize: 12, color: context.palette.textSecondary)),
-      onTap: () => Navigator.of(context).pop(result),
     );
   }
 
@@ -832,6 +907,7 @@ class _ExternalPlayerPickerState extends State<_ExternalPlayerPicker> {
           value: selected,
           title: label,
           subtitle: '当前选择 · 设备上没找到，可能已卸载',
+          packageName: selected,
           result: ExternalPlayerInfo(package: selected, label: label),
         ),
       );
@@ -842,42 +918,70 @@ class _ExternalPlayerPickerState extends State<_ExternalPlayerPicker> {
         _option(
           value: player.package,
           title: player.label,
+          subtitle: player.package,
+          packageName: player.package,
           result: player,
         ),
       );
     }
 
-    return AlertDialog(
-      title: const Text('外部播放器'),
-      content: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: 420,
-          maxHeight: MediaQuery.of(context).size.height * 0.7,
-        ),
-        child: SizedBox(
-          width: double.maxFinite,
-          child: _loading
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
+    final palette = context.palette;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.75,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              '外部播放器',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '选中后，点「外部播放」直接用它打开，不再弹系统选择器',
+              style: TextStyle(fontSize: 12, color: palette.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 28),
+                child: Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
-                )
-              : SingleChildScrollView(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: rows),
                 ),
+              )
+            else
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ...rows,
+                      if (_players.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            '没查到能播放视频的应用，先装个 VLC / MX Player 再来',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.textFaint,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-      ],
     );
   }
 }
