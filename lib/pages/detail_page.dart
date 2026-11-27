@@ -49,10 +49,21 @@ class _DetailPageState extends State<DetailPage> {
   /// 选集区横向滑动的累计位移，用于判断是「滑动切线路」还是误触。
   double _dragDx = 0;
 
+  /// 线路标签条的横向滚动，切换线路后自动把选中的标签滚进可视区。
+  final ScrollController _groupScroll = ScrollController();
+  final GlobalKey _groupBarKey = GlobalKey();
+  final Map<int, GlobalKey> _groupChipKeys = {};
+
   @override
   void initState() {
     super.initState();
     _future = _load();
+  }
+
+  @override
+  void dispose() {
+    _groupScroll.dispose();
+    super.dispose();
   }
 
   Future<VodItem?> _load() async {
@@ -77,6 +88,7 @@ class _DetailPageState extends State<DetailPage> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           setState(() => _groupIndex = groupIndex);
+          _revealGroupChip(groupIndex);
           final history = app.historyFor(widget.source.id, vod.vodId);
           _openPlayer(
             vod,
@@ -443,7 +455,45 @@ class _DetailPageState extends State<DetailPage> {
     if (next == current) return;
     HapticFeedback.selectionClick();
     setState(() => _groupIndex = next);
+    _revealGroupChip(next);
   }
+
+  /// 把当前线路标签滚进可视区；只动标签条本身，不牵动整页的纵向滚动。
+  void _revealGroupChip(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_groupScroll.hasClients) return;
+      final chipCtx = _groupChipKeys[index]?.currentContext;
+      final barCtx = _groupBarKey.currentContext;
+      if (chipCtx == null || barCtx == null) return;
+      final chipBox = chipCtx.findRenderObject() as RenderBox?;
+      final barBox = barCtx.findRenderObject() as RenderBox?;
+      if (chipBox == null || barBox == null) return;
+      if (!chipBox.hasSize || !barBox.hasSize) return;
+
+      const edge = 10.0;
+      final left = chipBox.localToGlobal(Offset.zero, ancestor: barBox).dx;
+      final right = left + chipBox.size.width;
+      final width = barBox.size.width;
+      final position = _groupScroll.position;
+      double target = position.pixels;
+      if (left < edge) {
+        target = position.pixels + left - edge;
+      } else if (right > width - edge) {
+        target = position.pixels + right - (width - edge);
+      } else {
+        return; // 已经完整可见，不用动
+      }
+      target = target.clamp(position.minScrollExtent, position.maxScrollExtent);
+      _groupScroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  GlobalKey _groupChipKey(int index) =>
+      _groupChipKeys.putIfAbsent(index, () => GlobalKey());
 
   void _handleSwipeStart() => _dragDx = 0;
 
@@ -539,15 +589,31 @@ class _DetailPageState extends State<DetailPage> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: groups.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (context, i) => Center(
-                          child: ChoiceChip(
-                            label: Text(groups[i].from),
-                            selected: i == groupIndex,
-                            onSelected: (_) => setState(() => _groupIndex = i),
+                      // 用 SingleChildScrollView + Row 而不是 ListView：
+                      // 标签数量不多，一次性构建完才能精确算滚动位置
+                      child: SizedBox(
+                        key: _groupBarKey,
+                        height: 38,
+                        child: SingleChildScrollView(
+                          controller: _groupScroll,
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (var i = 0; i < groups.length; i++)
+                                Padding(
+                                  key: _groupChipKey(i),
+                                  padding: EdgeInsets.only(
+                                      right: i == groups.length - 1 ? 0 : 8),
+                                  child: Center(
+                                    child: ChoiceChip(
+                                      label: Text(groups[i].from),
+                                      selected: i == groupIndex,
+                                      onSelected: (_) => _switchGroup(
+                                          groups, groupIndex, i - groupIndex),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ),
