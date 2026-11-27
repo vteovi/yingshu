@@ -25,6 +25,7 @@ class _SourceEditPageState extends State<SourceEditPage> {
   late final TextEditingController _noteController;
 
   late bool _enabled;
+  late String _format;
   bool _testing = false;
   bool? _testOk;
   String? _testResult;
@@ -37,6 +38,7 @@ class _SourceEditPageState extends State<SourceEditPage> {
     _apiController = TextEditingController(text: widget.source?.api ?? '');
     _noteController = TextEditingController(text: widget.source?.note ?? '');
     _enabled = widget.source?.enabled ?? true;
+    _format = widget.source?.format ?? CmsSource.sourceFormatAuto;
     // 只是新建时才预填，编辑已有源不要把手里的地址冲掉
     if (widget.source == null) _prefillFromClipboard();
   }
@@ -87,7 +89,7 @@ class _SourceEditPageState extends State<SourceEditPage> {
       _testOk = null;
     });
     try {
-      final index = await context.read<AppState>().api.probe(api);
+      final index = await context.read<AppState>().api.probe(api, format: _format);
       if (!mounted) return;
       setState(() {
         _testOk = true;
@@ -126,6 +128,7 @@ class _SourceEditPageState extends State<SourceEditPage> {
           api: api,
           enabled: _enabled,
           note: note,
+          format: _format,
         ));
         navigator.pop();
         messenger.showSnackBar(const SnackBar(content: Text('已添加订阅源')));
@@ -135,6 +138,7 @@ class _SourceEditPageState extends State<SourceEditPage> {
           api: api,
           enabled: _enabled,
           note: note,
+          format: _format,
         ));
         navigator.pop();
         messenger.showSnackBar(const SnackBar(content: Text('已保存修改')));
@@ -192,7 +196,7 @@ class _SourceEditPageState extends State<SourceEditPage> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
           children: [
             Text(
-              '苹果CMS v10 采集接口地址，一般形如：\nhttps://你的域名/api.php/provide/vod/',
+              '支持苹果CMS v10 采集接口，JSON / XML 都可以，常见写法：\nhttps://你的域名/api.php/provide/vod/\nhttps://你的域名/api.php/provide/vod/at/xml/',
               style: TextStyle(
                   fontSize: 12,
                   height: 1.6,
@@ -242,6 +246,50 @@ class _SourceEditPageState extends State<SourceEditPage> {
                   ],
                 ),
               ),
+            const SizedBox(height: 18),
+            Text(
+              '接口格式',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: context.palette.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: CmsSource.sourceFormatAuto,
+                  label: Text('自动'),
+                  icon: Icon(Icons.auto_awesome, size: 16),
+                ),
+                ButtonSegment(
+                  value: CmsSource.sourceFormatJson,
+                  label: Text('JSON'),
+                ),
+                ButtonSegment(
+                  value: CmsSource.sourceFormatXml,
+                  label: Text('XML'),
+                ),
+              ],
+              selected: {_format},
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+              ),
+              onSelectionChanged: (selection) =>
+                  setState(() => _format = selection.first),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _format == CmsSource.sourceFormatXml
+                  ? 'XML 接口：一般是 api.php/provide/vod/at/xml/ 这类地址，返回 &lt;rss&gt; 结构'
+                  : _format == CmsSource.sourceFormatJson
+                      ? 'JSON 接口：标准苹果CMS v10 的 provide/vod JSON 输出'
+                      : '自动识别：先按 JSON 解析，失败再按 XML 解析，多数源选这个就行',
+              style: TextStyle(
+                  fontSize: 12, height: 1.5, color: context.palette.textFaint),
+            ),
             const SizedBox(height: 14),
             TextFormField(
               controller: _nameController,

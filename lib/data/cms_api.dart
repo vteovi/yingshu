@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../core/constants.dart';
 import '../models/cms_source.dart';
 import '../models/vod.dart';
+import 'cms_xml.dart';
 
 String _s(dynamic value) => value == null ? '' : value.toString();
 
@@ -112,10 +113,14 @@ class CmsApi {
     _userAgent = value.trim().isEmpty ? kDefaultUserAgent : value.trim();
   }
 
-  Future<CmsIndex> fetchIndex(CmsSource source) => probe(source.api);
+  Future<CmsIndex> fetchIndex(CmsSource source) =>
+      probe(source.api, format: source.format);
 
-  Future<CmsIndex> probe(String apiUrl) async {
-    final map = await _request(apiUrl, {'ac': 'list'});
+  Future<CmsIndex> probe(
+    String apiUrl, {
+    String format = CmsSource.sourceFormatAuto,
+  }) async {
+    final map = await _request(apiUrl, {'ac': 'list'}, format: format);
     final categories = <CmsCategory>[];
     final rawClass = map['class'];
     if (rawClass is List) {
@@ -131,7 +136,7 @@ class CmsApi {
     final videos = _parseList(map['list']);
     return CmsIndex(
       categories: categories,
-      videos: await _fillMissingPics(apiUrl, videos),
+      videos: await _fillMissingPics(apiUrl, videos, format: format),
     );
   }
 
@@ -144,9 +149,10 @@ class CmsApi {
       'ac': 'detail',
       if (typeId.isNotEmpty) 't': typeId,
       'pg': page,
-    });
+    }, format: source.format);
     final pageResult = _pageOf(map);
-    final videos = await _fillMissingPics(source.api, pageResult.videos);
+    final videos =
+        await _fillMissingPics(source.api, pageResult.videos, format: source.format);
     return VodPage(
       videos: videos,
       page: pageResult.page,
@@ -157,7 +163,11 @@ class CmsApi {
 
   /// 有些接口的 `ac=list` 不返回 `vod_pic`（例如 jyzyapi），首页就会一片空白。
   /// 这种情况补一次批量详情（`ac=detail&ids=1,2,3`）把海报填回来。
-  Future<List<VodItem>> _fillMissingPics(String apiUrl, List<VodItem> videos) async {
+  Future<List<VodItem>> _fillMissingPics(
+    String apiUrl,
+    List<VodItem> videos, {
+    String format = CmsSource.sourceFormatAuto,
+  }) async {
     if (videos.isEmpty) return videos;
     final missing = videos.where((v) => v.pic.trim().isEmpty).toList(growable: false);
     if (missing.isEmpty || missing.length < videos.length) return videos;
@@ -166,7 +176,8 @@ class CmsApi {
 
     Map<String, dynamic> map;
     try {
-      map = await _request(apiUrl, {'ac': 'detail', 'ids': ids.join(',')});
+      map = await _request(apiUrl, {'ac': 'detail', 'ids': ids.join(',')},
+          format: format);
     } catch (_) {
       return videos;
     }
@@ -189,9 +200,11 @@ class CmsApi {
     }
     Map<String, dynamic> map;
     try {
-      map = await _request(source.api, {'ac': 'detail', 'wd': keywordTrimmed, 'pg': page});
+      map = await _request(source.api, {'ac': 'detail', 'wd': keywordTrimmed, 'pg': page},
+          format: source.format);
     } on CmsException {
-      map = await _request(source.api, {'ac': 'videolist', 'wd': keywordTrimmed, 'pg': page});
+      map = await _request(source.api, {'ac': 'videolist', 'wd': keywordTrimmed, 'pg': page},
+          format: source.format);
     }
     final result = _pageOf(map);
     if (result.videos.isEmpty) {
@@ -200,6 +213,7 @@ class CmsApi {
         final fallback = await _request(
           source.api,
           {'ac': 'videolist', 'wd': keywordTrimmed, 'pg': page},
+          format: source.format,
         );
         return _pageOf(fallback);
       } on CmsException {
@@ -210,7 +224,8 @@ class CmsApi {
   }
 
   Future<VodItem?> fetchDetail(CmsSource source, String vodId) async {
-    final map = await _request(source.api, {'ac': 'detail', 'ids': vodId});
+    final map = await _request(source.api, {'ac': 'detail', 'ids': vodId},
+        format: source.format);
     final list = _parseList(map['list']);
     if (list.isEmpty) return null;
     return list.first;
@@ -277,8 +292,9 @@ class CmsApi {
 
   Future<Map<String, dynamic>> _request(
     String apiUrl,
-    Map<String, dynamic> params,
-  ) async {
+    Map<String, dynamic> params, {
+    String format = CmsSource.sourceFormatAuto,
+  }) async {
     final uri = Uri.tryParse(apiUrl.trim());
     if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
       throw CmsException('接口地址不合法：$apiUrl');
@@ -308,9 +324,11 @@ class CmsApi {
     }
 
     final body = response.data ?? '';
-    final map = _decodeObject(body);
+    final Map<String, dynamic>? map = _decodeBody(body, format);
     if (map == null) {
-      throw CmsException('接口返回内容不是有效 JSON，可能不是苹果CMS采集接口');
+      throw CmsException(format == CmsSource.sourceFormatXml
+          ? '接口返回内容不是有效 XML，检查地址是否需要带 /at/xml/'
+          : '接口返回内容既不是有效 JSON 也不是 XML，可能不是苹果CMS采集接口');
     }
 
     final code = _s(map['code']);
@@ -319,6 +337,21 @@ class CmsApi {
       throw CmsException(msg.isEmpty ? '接口返回异常（code=$code）' : msg);
     }
     return map;
+  }
+
+  /// JSON 与 XML 两条解析通路：
+  /// - 强制 JSON：只按 JSON 解析；
+  /// - 强制 XML：只按 XML 解析（应对个别站点 `at=xml` 地址仍返回 XML 的情况）；
+  /// - 自动：先当 JSON，解析不出来再当 XML，兼容混在一起的源。
+  Map<String, dynamic>? _decodeBody(String body, String format) {
+    switch (format) {
+      case CmsSource.sourceFormatJson:
+        return _decodeObject(body);
+      case CmsSource.sourceFormatXml:
+        return cmsMapFromXml(body);
+      default:
+        return _decodeObject(body) ?? cmsMapFromXml(body);
+    }
   }
 
   String _friendlyDioError(DioException e) {

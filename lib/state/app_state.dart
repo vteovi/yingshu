@@ -497,7 +497,7 @@ class AppState extends ChangeNotifier {
   Future<SourceHealth> _probeSource(CmsSource source) async {
     final stopwatch = Stopwatch()..start();
     try {
-      final index = await _api.probe(source.api);
+      final index = await _api.probe(source.api, format: source.format);
       stopwatch.stop();
       final usable = index.categories.isNotEmpty || index.videos.isNotEmpty;
       return SourceHealth(
