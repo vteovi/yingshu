@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.34.5+3405`
+- 版本：`0.34.6+3406`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -93,8 +93,8 @@ namespace = "com.yingshu.player"
 
 ```
 assets/branding/
-├── app_icon.png            # 1024×1024 图标母图（扁平风：纯色 #2F6BFF + 白色播放三角）
-├── app_icon_foreground.png # Android 自适应图标前景（透明底三角，安全区内）
+├── app_icon.png            # 1024×1024 图标母图（扁平风：纯色 #2F6BFF + 白环三星 + 白色播放三角）
+├── app_icon_foreground.png # Android 自适应图标前景（透明底同一图形，按 16% inset 放大补偿）
 └── app_icon_512.png        # 512 预览图
 tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 ```
