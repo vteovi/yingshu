@@ -1,7 +1,7 @@
 name: yingshu
 description: 影枢 CineHub —— 基于苹果CMS v10 采集接口的跨端流媒体播放器（订阅源聚合 / 点播 / 进度记忆）
 publish_to: 'none'
-version: 0.34.6+3406
+version: 0.34.4+3404
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -41,17 +41,14 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/app_icon.png
-    - assets/branding/app_icon_foreground.png
 
 # 执行 `dart run flutter_launcher_icons` 会按下面配置生成 Android / iOS / Windows 图标。
 # macOS 图标由 tool/apply_branding.ps1 补齐（避免旧版本插件不支持 macos 时报错）。
 flutter_launcher_icons:
   image_path: assets/branding/app_icon.png
   android: true
-  # 扁平风格自适应图标：纯色底 + 白色播放三角前景，系统按厂商形状裁切
-  adaptive_icon_background: "#2F6BFF"
-  adaptive_icon_foreground: assets/branding/app_icon_foreground.png
-  # 本工程只出 Android / Windows，没有 ios 目录
+  ios: true
+  remove_alpha_ios: true
   windows:
     generate: true
     image_path: assets/branding/app_icon.png
