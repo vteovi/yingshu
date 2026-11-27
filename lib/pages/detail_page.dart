@@ -577,38 +577,31 @@ class _DetailPageState extends State<DetailPage> {
               ),
             ],
             const SizedBox(height: 14),
-            // 换线路时选集整体做一次横向淡入，让人一眼看出「已经换线路了」
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              layoutBuilder: (current, previous) => Stack(
-                alignment: Alignment.topLeft,
-                children: [...previous, if (current != null) current],
-              ),
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0.04, 0),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
+            // 换线路时选集做一次淡入淡出：只改透明度，不再做横向位移，
+            // 避免滑动时内容被推出屏幕边界造成「切出屏幕外」的错觉
+            ClipRect(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.topLeft,
+                  children: [...previous, if (current != null) current],
                 ),
-              ),
-              child: Wrap(
-                key: ValueKey<String>('episodes-$groupIndex'),
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  for (var i = 0; i < group.episodes.length; i++)
-                    _EpisodeButton(
-                      label: group.episodes[i].name,
-                      highlight: historyEpisodeUrl != null &&
-                          group.episodes[i].url == historyEpisodeUrl,
-                      onTap: () => _openPlayer(vod, group, i),
-                    ),
-                ],
+                child: Wrap(
+                  key: ValueKey<String>('episodes-$groupIndex'),
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (var i = 0; i < group.episodes.length; i++)
+                      _EpisodeButton(
+                        label: group.episodes[i].name,
+                        highlight: historyEpisodeUrl != null &&
+                            group.episodes[i].url == historyEpisodeUrl,
+                        onTap: () => _openPlayer(vod, group, i),
+                      ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 8),
