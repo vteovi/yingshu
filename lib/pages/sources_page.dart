@@ -267,7 +267,7 @@ class SourcesPage extends StatelessWidget {
     }
 
     var added = await app.importSources(bundle.sources);
-    final drpyAdded = await app.importDrpySites(bundle.drpySites);
+    await app.importDrpySites(bundle.drpySites);
     final liveAdded = await app.importLiveSources(bundle.liveSources);
     for (final url in bundle.subscriptionUrls) {
       try {
@@ -283,7 +283,9 @@ class SourcesPage extends StatelessWidget {
                 ? '这些源都已存在，原有 ${app.sources.length} 个源保留'
                 : '导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留') +
             (liveAdded > 0 ? '；另识别 ${liveAdded} 个直播源，到「直播」页刷新即可播放' : '') +
-            (drpyAdded > 0 ? '；另收下 $drpyAdded 个 JS 站点，可在「JS 站点」里打开' : ''));
+            (bundle.drpySites.isNotEmpty
+                ? '；另收下 ${bundle.drpySites.length} 个 JS 站点，可在「JS 站点」里打开'
+                : ''));
   }
 
   /// 本地 JSON / TXT 文件导入（TVBox 配置文件、影枢导出文件都可以）。
@@ -369,12 +371,17 @@ class SourcesPage extends StatelessWidget {
       if (!context.mounted) return;
       final liveAdded = app.lastLiveImportCount;
       final spiders = app.lastSpiderCount;
+      final drpyFound = app.lastDrpyFound;
       final drpyAdded = app.lastDrpyImportCount;
       String message;
       if (added == 0 && spiders > 0) {
-        message = drpyAdded > 0
-            ? '已收下 $drpyAdded 个 JS 站点（共 $spiders 个 spider 站点），在「JS 站点」里可以打开'
-            : '这个配置的 $spiders 个站点都是 JS 解析类型（spider），没有可用的规则脚本';
+        final csp = spiders - drpyFound;
+        if (drpyFound > 0) {
+          message = '配置里 $spiders 个 spider 站点，其中 $drpyFound 个带规则脚本，已收进「JS 站点」（新增 $drpyAdded 个）';
+          if (csp > 0) message += '；其余 $csp 个是 csp 插件类型，跑不了';
+        } else {
+          message = '配置里 $spiders 个站点都是 csp 插件类型（要 Java 插件），跑不了';
+        }
         if (liveAdded > 0) message += '；另识别 $liveAdded 个直播源';
       } else if (added == 0) {
         message = '订阅内容中的源都已存在，原有 ${app.sources.length} 个源保留';
@@ -382,7 +389,7 @@ class SourcesPage extends StatelessWidget {
         message = '订阅导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留';
       }
       if (added > 0 && liveAdded > 0) message += '；另识别 $liveAdded 个直播源';
-      if (added > 0 && drpyAdded > 0) message += '；另收下 $drpyAdded 个 JS 站点';
+      if (added > 0 && drpyFound > 0) message += '；另收下 $drpyFound 个 JS 站点';
       _snack(context, message);
     } catch (error) {
       if (!context.mounted) return;

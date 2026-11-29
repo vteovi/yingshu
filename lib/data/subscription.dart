@@ -6,6 +6,7 @@ import '../core/constants.dart';
 import '../core/disguised_config.dart';
 import '../core/idn.dart';
 import '../models/cms_source.dart';
+import '../models/js_site.dart';
 import '../models/live_channel.dart';
 import 'tvbox_config.dart';
 
@@ -95,10 +96,14 @@ class SubscriptionFetcher {
     }
 
     if (bundle.isEmpty) {
+      // 只有 JS 站点（drpy）时也算有内容：源列表为空，但「JS 站点」能收下
+      if (bundle.drpySites.isNotEmpty) {
+        return bundle;
+      }
       if (bundle.spiderSites > 0) {
         throw Exception(
-          '配置里 ${bundle.spiderSites} 个站点都是 spider/JS 解析类型（type:3、csp_*、drpy），'
-          '影枢只支持苹果CMS采集接口，这类站点需要 TVBox 的 JS 引擎才能用',
+          '配置里 ${bundle.spiderSites} 个站点都是 csp 插件类型（type:3 + csp_*，需要 Java 插件），'
+          '没有带规则脚本的 JS 站点',
         );
       }
       final hint = describeUnsupportedBody(body);
@@ -107,12 +112,14 @@ class SubscriptionFetcher {
 
     final sources = <CmsSource>[...bundle.sources];
     final liveSources = <LiveSource>[...bundle.liveSources];
+    final drpySites = <DrpySite>[...bundle.drpySites];
     if (depth + 1 < maxDepth) {
       for (final nested in bundle.subscriptionUrls) {
         try {
           final child = await fetchBundle(nested, depth: depth + 1, visited: seen);
           sources.addAll(child.sources);
           liveSources.addAll(child.liveSources);
+          drpySites.addAll(child.drpySites);
         } catch (_) {
           // 单个子订阅失败不影响整体导入
         }
@@ -123,6 +130,7 @@ class SubscriptionFetcher {
       subscriptionUrls: bundle.subscriptionUrls,
       liveSources: _dedupeLiveSources(liveSources),
       spiderSites: bundle.spiderSites,
+      drpySites: drpySites,
     );
   }
 

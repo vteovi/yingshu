@@ -593,6 +593,7 @@ class AppState extends ChangeNotifier {
   Future<int> importFromUrl(String url) async {
     final bundle = await _fetcher.fetchBundle(url);
     _lastSpiderCount = bundle.spiderSites;
+    _lastDrpyFound = bundle.drpySites.length;
     _lastDrpyImportCount = await importDrpySites(bundle.drpySites);
     final added = await importSources(bundle.sources);
     _lastLiveImportCount = await importLiveSources(bundle.liveSources);
@@ -603,6 +604,7 @@ class AppState extends ChangeNotifier {
   Future<int> importFromText(String text) async {
     final bundle = parseSourceBundle(text);
     _lastSpiderCount = bundle.spiderSites;
+    _lastDrpyFound = bundle.drpySites.length;
     _lastDrpyImportCount = await importDrpySites(bundle.drpySites);
     final added = await importSources(bundle.sources);
     _lastLiveImportCount = await importLiveSources(bundle.liveSources);
@@ -615,6 +617,10 @@ class AppState extends ChangeNotifier {
 
   int _lastDrpyImportCount = 0;
   int get lastDrpyImportCount => _lastDrpyImportCount;
+
+  /// 上一次导入里配置**总共**声明了多少个带规则脚本的 JS 站点（不只是新增）。
+  int _lastDrpyFound = 0;
+  int get lastDrpyFound => _lastDrpyFound;
   int get drpySiteCount => _drpySites.length;
 
   Future<int> importDrpySites(List<DrpySite> sites) async {
