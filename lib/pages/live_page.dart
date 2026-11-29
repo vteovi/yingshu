@@ -198,17 +198,22 @@ class _LivePageState extends State<LivePage> {
                           onRefresh: () => _refresh(context, app),
                           onManage: () => _openSources(context),
                         )
-                      : PageView(
+                      : PageView.builder(
                           controller: _tabController,
+                          itemCount: _tabs(app).length,
                           onPageChanged: (index) {
                             final tabs = _tabs(app);
                             if (index >= tabs.length) return;
                             _onPageChanged(app, tabs[index]);
                           },
-                          children: [
-                            for (final key in _tabs(app))
-                              _buildTabPage(app, palette, key),
-                          ],
+                          // 只构建当前页与相邻页，别把所有源的网格都先造出来
+                          itemBuilder: (context, index) {
+                            final tabs = _tabs(app);
+                            if (index >= tabs.length) {
+                              return const SizedBox.shrink();
+                            }
+                            return _buildTabPage(app, palette, tabs[index]);
+                          },
                         ),
                 ),
               ],
@@ -229,22 +234,22 @@ class _LivePageState extends State<LivePage> {
     return index < 0 ? 0 : index;
   }
 
-  /// 当前标签下的分组（保留源里的原始顺序）。
+  /// 当前标签下的分组（保留源里的原始顺序），来自 AppState 的缓存。
   List<String> _groupsOfCurrentTab(AppState app) {
     if (_tabKey == _favTabKey) return const <String>[];
-    final channels = app.liveChannelsFor(_tabKey);
-    final groups = <String>[];
-    for (final channel in channels) {
-      if (channel.group.isEmpty || groups.contains(channel.group)) continue;
-      groups.add(channel.group);
-    }
-    return groups;
+    return app.liveGroupsFor(_tabKey);
+  }
+
+  /// 某一页要用的分组筛选值：当前 _group 不在这一页的分组里就当没筛。
+  String _groupForTab(AppState app, String key) {
+    if (_group.isEmpty) return '';
+    return app.liveGroupsFor(key).contains(_group) ? _group : '';
   }
 
   Widget _buildTabPage(AppState app, AppPalette palette, String key) {
     if (key == _favTabKey) return _buildFavoriteTab(app, palette);
 
-    final group = _groupsOfCurrentTab(app).contains(_group) ? _group : '';
+    final group = _groupForTab(app, key);
     final visible = app.liveChannelsFor(key).where((channel) {
       if (group.isNotEmpty && channel.group != group) return false;
       if (_keyword.isEmpty) return true;
@@ -694,16 +699,16 @@ class _ChannelGrid extends StatelessWidget {
           itemBuilder: (context, index) {
             final channel = channels[index];
             final favorited = isFavorite?.call(channel) ?? false;
-            return Material(
-              color: palette.surfaceHigh,
-              borderRadius: BorderRadius.circular(10),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(10),
+            // 每格独立成图层：滑动时只重绘移动的那一块，不再整屏重绘
+            return RepaintBoundary(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: () => onOpen(channel),
                 onLongPress:
                     onLongPress == null ? null : () => onLongPress!(channel),
                 child: Container(
                   decoration: BoxDecoration(
+                    color: palette.surfaceHigh,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: palette.border, width: 0.8),
                   ),

@@ -267,38 +267,96 @@ class AppState extends ChangeNotifier {
   int liveChannelCountOf(String sourceId) =>
       _liveChannelCache[sourceId]?.channels.length ?? 0;
 
+  // ---- 直播数据派生缓存 -------------------------------------------------
+  // 合并（全部源）/ 过滤 / 分组这些都要遍历几千条频道，放在 build 里跑会
+  // 直接拖垮上下滑动的帧率，所以按「源 + 内容版本」缓存一份，只在真变了才重算。
+  int _liveRev = 0;
+  String _liveCacheSig = '';
+  LiveBundle? _liveAllBundle;
+  final Map<String, List<LiveChannel>> _liveListCache = <String, List<LiveChannel>>{};
+  final Map<String, List<String>> _liveGroupCache = <String, List<String>>{};
+
+  /// 任何会改变直播数据的操作都调它，让派生缓存失效。
+  void _bumpLiveRev() {
+    _liveRev++;
+    _liveCacheSig = '';
+  }
+
+  /// 刷新进度通知的节流时间戳。
+  DateTime _lastLiveProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
+
+  String _liveSignature() {
+    final parts = <String>['v$_liveRev'];
+    for (final source in _liveSources) {
+      if (!source.enabled) continue;
+      parts
+        ..add(source.id)
+        ..add((_liveChannelCache[source.id]?.channels.length ?? 0).toString());
+    }
+    return parts.join('|');
+  }
+
+  /// 缓存签名变了就整体清掉，返回是否做过清理。
+  void _ensureLiveCache() {
+    final sig = _liveSignature();
+    if (sig == _liveCacheSig) return;
+    _liveCacheSig = sig;
+    _liveAllBundle = null;
+    _liveListCache.clear();
+    _liveGroupCache.clear();
+  }
+
+  /// 所有启用源合并后的 bundle（同一签名下只算一次）。
+  LiveBundle _mergedLiveBundle() {
+    _ensureLiveCache();
+    return _liveAllBundle ??= LiveBundle.merge(<LiveBundle>[
+      for (final source in _liveSources)
+        if (source.enabled) _liveChannelCache[source.id] ?? const LiveBundle(),
+    ]);
+  }
+
   /// 当前视图对应的频道集合：选中单源就只用那一源，否则合并所有启用的源。
   LiveBundle get activeLiveBundle {
     if (_liveSelectedSourceId.isNotEmpty) {
       return _liveChannelCache[_liveSelectedSourceId] ?? const LiveBundle();
     }
-    final bundles = <LiveBundle>[
-      for (final source in _liveSources)
-        if (source.enabled) _liveChannelCache[source.id] ?? const LiveBundle(),
-    ];
-    return LiveBundle.merge(bundles);
+    return _mergedLiveBundle();
   }
 
-  List<LiveChannel> get liveChannels => activeLiveBundle.channels
-      .where((channel) => channel.name.isNotEmpty)
-      .toList(growable: false);
+  List<LiveChannel> get liveChannels => liveChannelsFor(_liveSelectedSourceId);
 
   /// 指定源（'' = 全部启用源合并）的频道列表，给直播页左右滑动分页用，
-  /// 不会改动当前选中源。
+  /// 不会改动当前选中源。结果带缓存，界面里可以放心反复取。
   List<LiveChannel> liveChannelsFor(String sourceId) {
-    final bundle = sourceId.isEmpty
-        ? LiveBundle.merge(<LiveBundle>[
-            for (final source in _liveSources)
-              if (source.enabled)
-                _liveChannelCache[source.id] ?? const LiveBundle(),
-          ])
-        : (_liveChannelCache[sourceId] ?? const LiveBundle());
-    return bundle.channels
+    _ensureLiveCache();
+    final cached = _liveListCache[sourceId];
+    if (cached != null) return cached;
+    final bundle =
+        sourceId.isEmpty ? _mergedLiveBundle() : (_liveChannelCache[sourceId] ?? const LiveBundle());
+    final list = bundle.channels
         .where((channel) => channel.name.isNotEmpty)
         .toList(growable: false);
+    _liveListCache[sourceId] = list;
+    return list;
   }
 
-  List<String> get liveGroups => activeLiveBundle.groupNames;
+  /// 指定源（'' = 全部）的分组名（保持源里的原始顺序），同样带缓存。
+  List<String> liveGroupsFor(String sourceId) {
+    _ensureLiveCache();
+    final cached = _liveGroupCache[sourceId];
+    if (cached != null) return cached;
+    final seen = <String>{};
+    final groups = <String>[];
+    for (final channel in liveChannelsFor(sourceId)) {
+      if (channel.group.isEmpty) continue;
+      if (seen.add(channel.group)) groups.add(channel.group);
+    }
+    final frozen = List<String>.unmodifiable(groups);
+    _liveGroupCache[sourceId] = frozen;
+    return frozen;
+  }
+
+  List<String> get liveGroups => liveGroupsFor(_liveSelectedSourceId);
 
   /// 收藏的直播频道（独立于当前源：换了源也还留着，方便固定看几个台）。
   List<LiveChannel> get liveFavorites =>
@@ -1553,6 +1611,7 @@ class AppState extends ChangeNotifier {
     if (exists) return false;
 
     _liveSources.add(candidate);
+    _bumpLiveRev();
     await _persistLiveSources();
     notifyListeners();
     if (refresh) await refreshLiveChannels(onlyIds: <String>{candidate.id});
@@ -1586,6 +1645,7 @@ class AppState extends ChangeNotifier {
   Future<void> removeLiveSource(String sourceId) async {
     _liveSources.removeWhere((source) => source.id == sourceId);
     _liveChannelCache.remove(sourceId);
+    _bumpLiveRev();
     if (_liveSelectedSourceId == sourceId) _liveSelectedSourceId = '';
     await _persistLive();
     notifyListeners();
@@ -1596,6 +1656,7 @@ class AppState extends ChangeNotifier {
     if (index < 0) return;
     if (_liveSources[index].enabled == enabled) return;
     _liveSources[index] = _liveSources[index].copyWith(enabled: enabled);
+    _bumpLiveRev();
     await _persistLiveSources();
     notifyListeners();
   }
@@ -1667,6 +1728,7 @@ class AppState extends ChangeNotifier {
               '${describeLiveUnsupported(text) ?? '没有解析到频道'}');
         } else {
           _liveChannelCache[source.id] = bundle;
+          _bumpLiveRev();
           final index = _liveSources.indexWhere((item) => item.id == source.id);
           if (index >= 0) {
             _liveSources[index] = _liveSources[index]
@@ -1678,7 +1740,12 @@ class AppState extends ChangeNotifier {
         errors.add('${source.name}：${_liveErrorMessage(error)}');
       }
       _liveDone++;
-      notifyListeners();
+      // 刷新进度最多每 120ms 通知一次：几十个源逐条通知会让列表在刷新期间掉帧
+      final now = DateTime.now();
+      if (now.difference(_lastLiveProgressNotify).inMilliseconds >= 120) {
+        _lastLiveProgressNotify = now;
+        notifyListeners();
+      }
     }
 
     _liveLoading = false;
