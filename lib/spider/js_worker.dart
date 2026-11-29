@@ -72,7 +72,7 @@ void _entry(List<dynamic> args) {
     spider = JsSpider(
       proxyPort: proxyPort,
       moduleBaseUrl: moduleBase,
-      assetBaseUrl: '${moduleBase}js/lib/',
+      assetBaseUrl: moduleBase,
     );
     log('② 基础求值：1+1 = ${spider.eval('1+1')}');
     log('   JSON：${spider.eval('JSON.stringify({ok:true})')}');
@@ -91,6 +91,9 @@ void _entry(List<dynamic> args) {
     } else {
       log('⑤ 以 ES 模块方式加载 drpy2.min.js（它全是 import，普通 eval 跑不了）…');
       log('   ${spider.loadModule(script, name: 'drpy2.min.js')}');
+      log('   ${spider.exposeModule('drpy2.min.js')}');
+      log('   typeof __drpy = ${spider.eval('typeof __drpy')}');
+      log('   typeof __drpy.init = ${spider.eval('typeof __drpy !== "undefined" && typeof __drpy.init')}');
       for (final name in <String>['init', 'home', 'category', 'detail', 'play', 'search']) {
         log('   typeof $name = ${spider.eval('typeof $name')}');
       }

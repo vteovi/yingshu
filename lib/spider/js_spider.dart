@@ -95,7 +95,21 @@ class JsSpider {
     }
   }
 
-  /// 以 ES 模块方式加载脚本（drpy2.min.js 里全是 import，普通 eval 会直接语法错误）。
+  /// 把模块的导出挂到 globalThis（drpy 的 init/home 都在模块作用域里，
+  /// 普通 eval 看不到）。
+  String exposeModule(String name, {String globalName = '__drpy'}) {
+    final code = "import * as m from '$name'; globalThis.$globalName = m; 'ok';";
+    final result =
+        _runtime.evaluate(code, name: '<import>', evalFlags: JSEvalFlag.MODULE);
+    if (result.isError) {
+      final message = '模块导出挂载失败：$name → ${result.stringResult}';
+      logs.add(message);
+      return message;
+    }
+    return '模块导出已挂到 globalThis.$globalName';
+  }
+
+  /// 以 ES 模块方式加载脚本（drpy2.min.js 全是 import，普通 eval 会语法错误）。
   String loadModule(String source, {required String name}) {
     final result =
         _runtime.evaluate(source, name: name, evalFlags: JSEvalFlag.MODULE);
@@ -202,8 +216,16 @@ class JsSpider {
       if (bodyBytes.length != expected) {
         logs.add('代理返回字节数不符：声明 $expected，实际 ${bodyBytes.length}');
       }
-      if (isBinary) return latin1.decode(bodyBytes, allowInvalid: true);
-      return utf8.decode(bodyBytes, allowMalformed: true);
+      final text = isBinary
+          ? latin1.decode(bodyBytes, allowInvalid: true)
+          : utf8.decode(bodyBytes, allowMalformed: true);
+      // QuickJS 侧把 Dart 字符串转 JS 字符串时遇到 \u0000 会直接截断（图片这类
+      // 二进制内容第 5 个字节就是 NUL），所以这里先剔除，避免“只有 4 个字符”。
+      if (text.contains('\u0000')) {
+        logs.add('正文含 NUL，已剔除（原始 ${text.length} 字符）');
+        return text.replaceAll('\u0000', '');
+      }
+      return text;
     } finally {
       try {
         socket.closeSync();
