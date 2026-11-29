@@ -418,7 +418,7 @@ class JsSpider {
         query['h'] = base64Url.encode(utf8.encode(jsonEncode(map)));
       }
       final path = '/fetch?${Uri(queryParameters: query).query}';
-      final response = _socketRequest(path);
+      final response = _socketRequest(path, url);
       if (response == null) return '';
       return response;
     } catch (error) {
@@ -428,7 +428,7 @@ class JsSpider {
   }
 
   /// 用阻塞 socket 打本地代理，拿到「头部 + 正文」后按类型解码。
-  String? _socketRequest(String path) {
+  String? _socketRequest(String path, String target) {
     RawSynchronousSocket socket;
     try {
       socket = RawSynchronousSocket.connectSync('127.0.0.1', proxyPort);
@@ -455,7 +455,8 @@ class JsSpider {
             final head = latin1.decode(buffer.sublist(0, headerEnd + 4));
             expected = _headerInt(head, 'content-length') ?? 0;
             isBinary = _headerValue(head, 'x-body-binary') == '1';
-            logs.add('代理回应 ${head.split('\r\n').first} · Content-Length=$expected');
+            logs.add(
+                '代理回应 ${head.split('\r\n').first} · Content-Length=$expected · $target');
           }
         }
         if (headerEnd >= 0 && buffer.length - headerEnd - 4 >= expected) break;
@@ -548,6 +549,21 @@ class JsSpider {
   void loadScript(String script) {
     if (_disposed) return;
     _runtime.evaluate(script, sourceUrl: 'spider.js');
+  }
+
+  /// 直接把站点规则 js（`var rule = {...}`）当全局脚本求值，
+  /// 这样即使 drpy 的 init 内部 eval 失败，也能看到规则本身是否正常。
+  String loadRuleSource(String url) {
+    if (_disposed) return 'engine disposed';
+    final source = _syncRequest(url, null);
+    if (source.isEmpty) return '规则下载为空：$url';
+    final result = _runtime.evaluate(
+      '$source\n;globalThis.__rule = rule;'
+      '"title=" + (rule.title || "") + " host=" + (rule.host || "");',
+      name: '<rule>',
+    );
+    if (result.isError) return '规则求值失败：${result.stringResult}';
+    return result.stringResult;
   }
 
   void dispose() {

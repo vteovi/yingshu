@@ -101,9 +101,11 @@ void _entry(List<dynamic> args) {
       log('   ${spider.installShims()}');
       log('⑧ 真实规则端到端（310直播.js：init → homeVod）…');
       const ruleUrl = 'https://ghproxy.net/https://raw.githubusercontent.com/'
-          'fantaiying7/EXT/refs/heads/main/310%E7%9B%B4%E6%92%92.js';
-      log('   init → ${spider.eval("(function(){try{globalThis.init('$ruleUrl');"
-          "return 'ok';}catch(e){return 'ERR '+e.message;}})()")}');
+          'fantaiying7/EXT/refs/heads/main/310%E7%9B%B4%E6%92%AD.js';
+      log('   规则直读 → ${spider.loadRuleSource(ruleUrl)}');
+      log('   init → ${spider.eval("(function(){try{"
+          "globalThis.init(globalThis.__rule);return 'ok';"
+          "}catch(e){return 'ERR '+e.message;}})()")}');
       log('   home → ${spider.eval("(function(){try{"
           "var r=globalThis.home({});var s=JSON.stringify(r).substring(0,160);"
           "return 'len='+(r&&r.length)+' '+s;}catch(e){return 'ERR '+e.message;}})()")}');
