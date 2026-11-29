@@ -20,14 +20,17 @@ class LivePage extends StatefulWidget {
   State<LivePage> createState() => _LivePageState();
 }
 
+/// 收藏页在标签栏里用的保留值，不会和真实分组名撞车。
+const String _favTabKey = '\u0000fav';
+
 class _LivePageState extends State<LivePage> {
   final TextEditingController _searchController = TextEditingController();
 
-  String _group = '';
   String _keyword = '';
   bool _searching = false;
 
-  /// 0 = 全部，1 = 收藏；PageView 负责左右滑动切换。
+  /// 当前选中的标签栏下标：0 = 全部，中间是各分组，最后一个固定是收藏。
+  /// PageView 负责左右滑动切换。
   int _tab = 0;
   final PageController _tabController = PageController();
 
@@ -56,14 +59,6 @@ class _LivePageState extends State<LivePage> {
     final app = context.watch<AppState>();
     final palette = context.palette;
     final all = app.liveChannels;
-    final groups = app.liveGroups;
-
-    // 分组 / 关键词都是纯本地筛选，不重新拉网络
-    final visible = all.where((channel) {
-      if (_group.isNotEmpty && channel.group != _group) return false;
-      if (_keyword.isEmpty) return true;
-      return channel.name.toLowerCase().contains(_keyword.toLowerCase());
-    }).toList(growable: false);
 
     return Scaffold(
       backgroundColor: palette.background,
@@ -81,7 +76,7 @@ class _LivePageState extends State<LivePage> {
                 onChanged: (value) => setState(() => _keyword = value.trim()),
               )
             : Text(
-                _group.isEmpty ? '电视直播' : _group,
+                _tabLabelTitle,
                 style: TextStyle(
                   color: palette.textPrimary,
                   fontSize: 17,
@@ -159,12 +154,27 @@ class _LivePageState extends State<LivePage> {
                     app: app,
                     onManage: () => _openSources(context),
                   ),
-                // 「全部 / 收藏」：点标题切页，也可以直接左右滑动内容区
-                _TabHeader(
-                  index: _tab,
+                // 顶部标签栏：全部 / 各分组 / 收藏，点标题切页，左右滑动内容区也能切
+                _TabStrip(
+                  tabs: _tabLabels,
+                  selected: _tabIndex,
                   favoriteCount: app.liveFavorites.length,
                   onSelect: (index) => _switchTab(index),
                 ),
+                if (app.liveError != null)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                    child: Text(
+                      app.liveError!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFFFF8A8A),
+                      ),
+                    ),
+                  ),
                 Expanded(
                   child: all.isEmpty
                       ? _WaitingLive(
@@ -181,8 +191,8 @@ class _LivePageState extends State<LivePage> {
                           onPageChanged: (index) =>
                               setState(() => _tab = index),
                           children: [
-                            _buildAllTab(app, palette, groups, visible),
-                            _buildFavoriteTab(app, palette),
+                            for (var i = 0; i < _tabLabels.length; i++)
+                              _buildTabPage(app, palette, all, i),
                           ],
                         ),
                 ),
@@ -191,54 +201,59 @@ class _LivePageState extends State<LivePage> {
     );
   }
 
-  Widget _buildAllTab(
-    AppState app,
-    AppPalette palette,
-    List<String> groups,
-    List<LiveChannel> visible,
-  ) {
-    return Column(
-      children: [
-        if (groups.length > 1)
-          _GroupStrip(
-            groups: groups,
-            selected: _group,
-            onSelect: (value) => setState(() => _group = value),
-          ),
-        if (app.liveError != null)
-          Container(
-            margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-            child: Text(
-              app.liveError!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11, color: Color(0xFFFF8A8A)),
-            ),
-          ),
-        Expanded(
-          child: visible.isEmpty
-              ? Center(
-                  child: Text(
-                    '没有匹配的频道',
-                    style: TextStyle(color: palette.textFaint),
-                  ),
-                )
-              : _ChannelGrid(
-                  channels: visible,
-                  onOpen: (channel) => _openChannel(app, channel),
-                  onLongPress: (channel) => _toggleFavorite(app, channel),
-                  isFavorite: app.isLiveFavorite,
-                ),
-        ),
-      ],
-    );
+  /// 标签栏内容：全部、各分组，最后一个固定是收藏。
+  List<String> get _tabLabels {
+    final app = context.watch<AppState>();
+    return <String>['', ...app.liveGroups, _favTabKey];
   }
 
-  Widget _buildFavoriteTab(AppState app, AppPalette palette) {
-    final favorites = app.liveFavorites.where((channel) {
+  int get _tabIndex {
+    final labels = _tabLabels;
+    if (_tab < labels.length) return _tab;
+    // 分组数量变了（换源 / 刷新）时，尽量停在收藏或全部，不要越界
+    return labels.length <= 1 ? 0 : labels.length - 1;
+  }
+
+  Widget _buildTabPage(
+    AppState app,
+    AppPalette palette,
+    List<LiveChannel> all,
+    int index,
+  ) {
+    final labels = _tabLabels;
+    if (index >= labels.length) return const SizedBox.shrink();
+    final tab = labels[index];
+    final visible = all.where((channel) {
+      if (tab == _favTabKey) return app.isLiveFavorite(channel);
+      if (tab.isNotEmpty && channel.group != tab) return false;
       if (_keyword.isEmpty) return true;
       return channel.name.toLowerCase().contains(_keyword.toLowerCase());
     }).toList(growable: false);
+
+    if (tab == _favTabKey) {
+      return _buildFavoriteTab(app, palette, visible);
+    }
+    if (visible.isEmpty) {
+      return Center(
+        child: Text(
+          _keyword.isEmpty ? '这个分组暂时没有频道' : '没有匹配的频道',
+          style: TextStyle(color: palette.textFaint),
+        ),
+      );
+    }
+    return _ChannelGrid(
+      channels: visible,
+      onOpen: (channel) => _openChannel(app, channel),
+      onLongPress: (channel) => _toggleFavorite(app, channel),
+      isFavorite: app.isLiveFavorite,
+    );
+  }
+
+  Widget _buildFavoriteTab(
+    AppState app,
+    AppPalette palette,
+    List<LiveChannel> favorites,
+  ) {
     if (favorites.isEmpty) {
       return Center(
         child: Padding(
@@ -268,8 +283,17 @@ class _LivePageState extends State<LivePage> {
     );
   }
 
+  String get _tabLabelTitle {
+    final labels = _tabLabels;
+    if (labels.isEmpty) return '电视直播';
+    final index = _tabIndex;
+    final tab = labels[index];
+    if (tab == _favTabKey) return '收藏';
+    return tab.isEmpty ? '电视直播' : tab;
+  }
+
   void _switchTab(int index) {
-    if (index == _tab) return;
+    if (index == _tabIndex) return;
     setState(() => _tab = index);
     _tabController.animateToPage(
       index,
@@ -457,105 +481,89 @@ class _SourceStrip extends StatelessWidget {
   }
 }
 
-/// 「全部 / 收藏」页头：两个标题用下划线指示当前页，点标题或左右滑动都生效。
-class _TabHeader extends StatelessWidget {
-  const _TabHeader({
-    required this.index,
+/// 顶部标签栏：全部、各分组，最后一个固定是收藏。
+/// 横向滚动；点哪个就切哪页，内容区左右滑动时它会自动把当前标签滚到中间。
+class _TabStrip extends StatefulWidget {
+  const _TabStrip({
+    required this.tabs,
+    required this.selected,
     required this.favoriteCount,
     required this.onSelect,
   });
 
-  final int index;
+  final List<String> tabs;
+  final int selected;
   final int favoriteCount;
   final ValueChanged<int> onSelect;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    const accent = Color(0xFF4D8DFF);
-    Widget tab(String label, int value) {
-      final active = index == value;
-      return InkWell(
-        onTap: () => onSelect(value),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 7),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: active ? accent : Colors.transparent,
-                width: 2,
-              ),
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-              color: active ? palette.textPrimary : palette.textSecondary,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      alignment: Alignment.centerLeft,
-      padding: const EdgeInsets.only(left: 6),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: palette.border, width: 0.6)),
-      ),
-      child: Row(
-        children: [
-          tab('全部', 0),
-          tab(
-            favoriteCount > 0 ? '收藏 $favoriteCount' : '收藏',
-            1,
-          ),
-        ],
-      ),
-    );
-  }
+  State<_TabStrip> createState() => _TabStripState();
 }
 
-/// 分组切换条：横向滚动，第一个是「全部」。
-class _GroupStrip extends StatelessWidget {
-  const _GroupStrip({
-    required this.groups,
-    required this.selected,
-    required this.onSelect,
-  });
+class _TabStripState extends State<_TabStrip> {
+  final ScrollController _controller = ScrollController();
+  final Map<int, GlobalKey> _keys = <int, GlobalKey>{};
 
-  final List<String> groups;
-  final String selected;
-  final ValueChanged<String> onSelect;
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TabStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+    }
+  }
+
+  void _reveal() {
+    final key = _keys[widget.selected];
+    final target = key?.currentContext;
+    if (target == null || !target.mounted) return;
+    Scrollable.ensureVisible(
+      target,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  String _label(String tab) {
+    if (tab.isEmpty) return '全部';
+    if (tab == _favTabKey) {
+      return widget.favoriteCount > 0 ? '收藏 ${widget.favoriteCount}' : '收藏';
+    }
+    return tab;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 42,
-      child: ListView(
+    final palette = context.palette;
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: palette.border, width: 0.6)),
+      ),
+      child: ListView.builder(
+        controller: _controller,
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        children: [
-          Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        itemCount: widget.tabs.length,
+        itemBuilder: (context, index) {
+          final key = _keys.putIfAbsent(index, () => GlobalKey());
+          final tab = widget.tabs[index];
+          return Padding(
+            key: key,
             padding: const EdgeInsets.only(right: 8),
             child: _Pill(
-              label: '全部',
-              selected: selected.isEmpty,
-              onTap: () => onSelect(''),
+              label: _label(tab),
+              selected: widget.selected == index,
+              onTap: () => widget.onSelect(index),
             ),
-          ),
-          for (final group in groups)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: _Pill(
-                label: group,
-                selected: selected == group,
-                onTap: () => onSelect(group),
-              ),
-            ),
-        ],
+          );
+        },
       ),
     );
   }
