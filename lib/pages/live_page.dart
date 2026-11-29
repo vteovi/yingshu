@@ -129,54 +129,69 @@ class _LivePageState extends State<LivePage> {
       ),
       body: all.isEmpty && app.liveSources.isEmpty
           ? _EmptyLive(onManage: () => _openSources(context))
-          : all.isEmpty
-              ? _WaitingLive(
-                  loading: app.liveLoading,
-                  progress: app.liveProgress,
-                  done: app.liveDone,
-                  total: app.liveTotal,
-                  error: app.liveError,
-                  onRefresh: () => _refresh(context, app),
-                  onManage: () => _openSources(context),
-                )
-              : Column(
-                  children: [
-                    if (app.liveSources.where((s) => s.enabled).length > 1)
-                      _SourceStrip(app: app),
-                    if (groups.length > 1)
-                      _GroupStrip(
-                        groups: groups,
-                        selected: _group,
-                        onSelect: (value) => setState(() => _group = value),
-                      ),
-                    if (app.liveError != null)
-                      Container(
-                        margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                        child: Text(
-                          app.liveError!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFFFF8A8A),
-                          ),
-                        ),
-                      ),
-                    Expanded(
-                      child: visible.isEmpty
-                          ? Center(
-                              child: Text(
-                                '没有匹配的频道',
-                                style: TextStyle(color: palette.textFaint),
+          : Column(
+              children: [
+                // 只要加过直播源就显示切换条，哪怕只有一个源，
+                // 用户也能在这里看到「当前在看哪个源」并进管理页加源。
+                // 空频道状态也要留着，否则切到一个没频道的源就退不回来了。
+                if (app.liveSources.isNotEmpty)
+                  _SourceStrip(
+                    app: app,
+                    onManage: () => _openSources(context),
+                  ),
+                Expanded(
+                  child: all.isEmpty
+                      ? _WaitingLive(
+                          loading: app.liveLoading,
+                          progress: app.liveProgress,
+                          done: app.liveDone,
+                          total: app.liveTotal,
+                          error: app.liveError,
+                          onRefresh: () => _refresh(context, app),
+                          onManage: () => _openSources(context),
+                        )
+                      : Column(
+                          children: [
+                            if (groups.length > 1)
+                              _GroupStrip(
+                                groups: groups,
+                                selected: _group,
+                                onSelect: (value) =>
+                                    setState(() => _group = value),
                               ),
-                            )
-                          : _ChannelGrid(
-                              channels: visible,
-                              onOpen: (channel) => _openChannel(app, channel),
+                            if (app.liveError != null)
+                              Container(
+                                margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                                child: Text(
+                                  app.liveError!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFFFF8A8A),
+                                  ),
+                                ),
+                              ),
+                            Expanded(
+                              child: visible.isEmpty
+                                  ? Center(
+                                      child: Text(
+                                        '没有匹配的频道',
+                                        style:
+                                            TextStyle(color: palette.textFaint),
+                                      ),
+                                    )
+                                  : _ChannelGrid(
+                                      channels: visible,
+                                      onOpen: (channel) =>
+                                          _openChannel(app, channel),
+                                    ),
                             ),
-                    ),
-                  ],
+                          ],
+                        ),
                 ),
+              ],
+            ),
     );
   }
 
@@ -229,12 +244,14 @@ class _LivePageState extends State<LivePage> {
 
 /// 多个直播源时的源切换条：第一个是「全部」。
 class _SourceStrip extends StatelessWidget {
-  const _SourceStrip({required this.app});
+  const _SourceStrip({required this.app, required this.onManage});
 
   final AppState app;
+  final VoidCallback onManage;
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.palette;
     final sources = app.liveSources.where((source) => source.enabled).toList();
     return SizedBox(
       height: 40,
@@ -244,7 +261,8 @@ class _SourceStrip extends StatelessWidget {
         children: [
           for (final entry in <MapEntry<String, String>>[
             const MapEntry<String, String>('', '全部'),
-            for (final source in sources) MapEntry<String, String>(source.id, source.name),
+            for (final source in sources)
+              MapEntry<String, String>(source.id, source.name),
           ])
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -257,6 +275,27 @@ class _SourceStrip extends StatelessWidget {
                 fontSize: 11.5,
               ),
             ),
+          // 末尾常驻「管理」入口，避免用户以为这里只能看不能换
+          GestureDetector(
+            onTap: onManage,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: palette.border),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.add, size: 13, color: palette.textSecondary),
+                  const SizedBox(width: 4),
+                  Text(
+                    '源管理',
+                    style: TextStyle(fontSize: 11.5, color: palette.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

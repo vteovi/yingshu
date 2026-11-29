@@ -1335,6 +1335,13 @@ class AppState extends ChangeNotifier {
     if (_liveSelectedSourceId == sourceId) return;
     _liveSelectedSourceId = sourceId;
     notifyListeners();
+    // 切到一个还没拉过频道的源时，顺手补一次刷新，别让页面停在空状态
+    if (sourceId.isEmpty || _liveLoading) return;
+    final cached = _liveChannelCache[sourceId];
+    if (cached != null && cached.channels.isNotEmpty) return;
+    final enabled = _liveSources.any((s) => s.id == sourceId && s.enabled);
+    if (!enabled) return;
+    unawaited(refreshLiveChannels(onlyIds: {sourceId}));
   }
 
   /// 添加一条直播源（地址或粘贴的文本）。重复的返回 false。

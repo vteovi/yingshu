@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
+import 'package:screen_brightness/screen_brightness.dart';
+import 'package:volume_controller/volume_controller.dart';
 
 import '../core/screen_wake.dart';
 import '../models/live_channel.dart';
@@ -63,6 +65,19 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   /// 启动看门狗：地址被接受但没有真正出画面时，自动换下一条线路。
   Timer? _watchdog;
 
+  /// 左侧上下滑 = 亮度，右侧上下滑 = 音量。
+  final VolumeController _volumeController = VolumeController.instance;
+  double _brightness = 1;
+  double _volume = 1;
+  int _dragSide = 0;
+  double _dragStartY = 0;
+  double _dragStartValue = 1;
+  bool _dragging = false;
+  IconData _hudIcon = Icons.brightness_6_rounded;
+  String _hudText = '';
+  double _hudValue = 0;
+  Timer? _hudTimer;
+
   bool get _mobile =>
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
@@ -94,11 +109,72 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     }
     _open();
     _scheduleHide();
+    _loadAvLevels();
+  }
+
+  /// 读一次当前的亮度和音量，滑动时从这里往上加减。
+  Future<void> _loadAvLevels() async {
+    try {
+      _brightness = (await ScreenBrightness.instance.application).clamp(0.0, 1.0);
+    } catch (_) {}
+    try {
+      _volume = (await _volumeController.getVolume()).clamp(0.0, 1.0);
+    } catch (_) {}
+  }
+
+  void _onVerticalDragStart(DragStartDetails details) {
+    final width = MediaQuery.of(context).size.width;
+    _dragSide = details.localPosition.dx < width / 2 ? 1 : 2;
+    _dragStartY = details.localPosition.dy;
+    _dragStartValue = _dragSide == 1 ? _brightness : _volume;
+    _dragging = true;
+    _hideTimer?.cancel();
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (!_dragging) return;
+    final height = MediaQuery.of(context).size.height;
+    final dy = (details.localPosition.dy - _dragStartY) / (height <= 0 ? 1 : height);
+    final next = (_dragStartValue - dy * 1.4).clamp(0.0, 1.0);
+    if (_dragSide == 1) {
+      _brightness = next;
+      unawaited(
+        ScreenBrightness.instance
+            .setApplicationScreenBrightness(next)
+            .catchError((_) {}),
+      );
+      _showHud(Icons.brightness_6_rounded, '亮度 ${(next * 100).round()}%', next);
+    } else {
+      _volume = next;
+      unawaited(_volumeController.setVolume(next).catchError((_) {}));
+      _showHud(Icons.volume_up_rounded, '音量 ${(next * 100).round()}', next);
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    _dragging = false;
+    _dragSide = 0;
+    _scheduleHide();
+  }
+
+  void _showHud(IconData icon, String text, double value) {
+    setState(() {
+      _hudIcon = icon;
+      _hudText = text;
+      _hudValue = value;
+    });
+    _hudTimer?.cancel();
+    _hudTimer = Timer(const Duration(milliseconds: 700), () {
+      if (!mounted) return;
+      setState(() => _hudText = '');
+    });
   }
 
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _hudTimer?.cancel();
     _watchdog?.cancel();
     _reconnectTimer?.cancel();
     for (final sub in _subs) {
@@ -370,6 +446,9 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _toggleControls,
+        onVerticalDragStart: _onVerticalDragStart,
+        onVerticalDragUpdate: _onVerticalDragUpdate,
+        onVerticalDragEnd: _onVerticalDragEnd,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -420,7 +499,61 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 ),
               ),
             ),
+            if (_hudText.isNotEmpty) _hud(),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 亮度/音量的临时提示条：顶部居中一小块，滑动结束 0.7 秒后自动消失。
+  Widget _hud() {
+    return Positioned(
+      top: 88,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            width: 190,
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+            decoration: BoxDecoration(
+              color: const Color(0xE610141C),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white10),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Icon(_hudIcon, size: 16, color: Colors.white70),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _hudText,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: LinearProgressIndicator(
+                    value: _hudValue,
+                    minHeight: 4,
+                    backgroundColor: Colors.white24,
+                    valueColor: const AlwaysStoppedAnimation(Color(0xFF8FB6FF)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
