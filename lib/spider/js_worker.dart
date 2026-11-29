@@ -107,28 +107,36 @@ void _entry(List<dynamic> args) {
         log('   typeof $name = ${spider.eval('typeof $name')}');
       }
       log('   ${spider.installShims()}');
-      log('⑧ 真实规则端到端（酷奇MV.js：init → category）…');
-      final ruleUrl = 'https://ghproxy.net/https://raw.githubusercontent.com/'
-          'fantaiying7/EXT/refs/heads/main/${Uri.encodeComponent('酷奇MV.js')}';
-      log('   规则直读 → ${spider.loadRuleSource(ruleUrl)}');
-      log('   init → ${spider.eval("(function(){try{"
-          "globalThis.init(globalThis.__rule);return 'ok';"
-          "}catch(e){return 'ERR '+e.message;}})()")}');
-      log('   home → ${spider.eval("(function(){try{"
-          "var r=globalThis.home({});var s=JSON.stringify(r).substring(0,160);"
-          "return 'len='+(r&&r.length)+' '+s;}catch(e){return 'ERR '+e.message;}})()")}');
-      log('   homeVod → ${spider.eval("(function(){try{"
-          "var r=globalThis.homeVod({});"
-          "if(!r) return 'returned '+String(r);"
-          "var s=JSON.stringify(r);"
-          "return 'keys='+Object.keys(r).join('|')+' len='+((r.list||[]).length)"
-          "+' json='+(s||'').substring(0,120);}catch(e){return 'ERR '+e.message;}})()")}');
-      log('   category → ${spider.eval("(function(){try{"
-          "var r=globalThis.category('1',1);"
-          "if(!r) return 'returned '+String(r);"
-          "var s=JSON.stringify(r);"
-          "return 'keys='+Object.keys(r).join('|')+' len='+((r.list||[]).length)"
-          "+' json='+(s||'').substring(0,160);}catch(e){return 'ERR '+e.message;}})()")}');
+      log('⑧ 真实站点端到端（逐个试，能不能抓取决于你手机的网络）…');
+      // 依次试几个 EXT 仓库里的站点规则，只要有一个能抓到数据就说明整条链路可用。
+      const candidates = <List<String>>[
+        ['酷奇MV.js', '1'],
+        ['88看球.js', '1'],
+        ['4khdr.js', '1'],
+      ];
+      for (final candidate in candidates) {
+        final fileName = candidate[0];
+        final tid = candidate[1];
+        final ruleUrl = 'https://ghproxy.net/https://raw.githubusercontent.com/'
+            'fantaiying7/EXT/refs/heads/main/${Uri.encodeComponent(fileName)}';
+        log('   ── $fileName');
+        final ruleInfo = spider.loadRuleSource(ruleUrl);
+        log('     规则：$ruleInfo');
+        if (ruleInfo.startsWith('规则') || ruleInfo.isEmpty) continue;
+        log('     init → ${spider.eval("(function(){try{"
+            "globalThis.init(globalThis.__rule);return 'ok';"
+            "}catch(e){return 'ERR '+e.message;}})()")}');
+        log('     home → ${spider.eval("(function(){try{"
+            "var r=globalThis.home({});"
+            "return '分类数='+((r&&r.class&&r.class.length)||0);"
+            "}catch(e){return 'ERR '+e.message;}})()")}');
+        log('     category → ${spider.eval("(function(){try{"
+            "var r=globalThis.category('$tid',1);"
+            "if(!r) return 'returned '+String(r);"
+            "var list=r.list||[];"
+            "return '条数='+list.length+' 首条='+JSON.stringify(list[0]||{}).substring(0,140);"
+            "}catch(e){return 'ERR '+e.message;}})()")}');
+      }
     }
 
     if (spider.requestedUrls.isNotEmpty) {

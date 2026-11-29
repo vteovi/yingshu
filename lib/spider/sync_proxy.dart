@@ -98,7 +98,7 @@ class SyncProxyServer {
     Object? lastError;
     for (var attempt = 0; attempt < 2; attempt++) {
       final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 30)
+        ..connectionTimeout = const Duration(seconds: 12)
         ..autoUncompress = true;
       try {
         final request = await client.openUrl(method, target);
@@ -109,10 +109,10 @@ class SyncProxyServer {
           request.add(base64Url.decode(base64Url.normalize(bodyParam)));
         }
         final response =
-            await request.close().timeout(const Duration(seconds: 60));
+            await request.close().timeout(const Duration(seconds: 30));
         final bytes = await response
             .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk))
-            .timeout(const Duration(seconds: 60));
+            .timeout(const Duration(seconds: 30));
         final contentType = response.headers.contentType?.toString() ??
             response.headers.value('content-type') ??
             'application/octet-stream';
@@ -123,12 +123,24 @@ class SyncProxyServer {
       } catch (error) {
         lastError = error;
         errors.add('$target → $error');
+        // 连不上 / 握手失败 / 域名解析不出来，重试也没用，直接放弃省时间
+        if (!_worthRetry(error)) break;
       } finally {
         client.close(force: true);
       }
     }
     await _reply(socket, 599, 'text/plain; charset=utf-8',
         'proxy error: ${lastError ?? 'unknown'}', binary: false);
+  }
+
+  static bool _worthRetry(Object error) {
+    final text = '$error';
+    if (text.contains('timed out')) return false;
+    if (text.contains('Handshake')) return false;
+    if (text.contains('Failed host lookup')) return false;
+    if (text.contains('Connection refused')) return false;
+    if (text.contains('Connection reset')) return true;
+    return true;
   }
 
   static bool _looksTextual(String contentType) {
