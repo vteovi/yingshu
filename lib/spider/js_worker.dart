@@ -104,12 +104,21 @@ void _entry(List<dynamic> args) {
           'fantaiying7/EXT/refs/heads/main/310%E7%9B%B4%E6%92%92.js';
       log('   init → ${spider.eval("(function(){try{globalThis.init('$ruleUrl');"
           "return 'ok';}catch(e){return 'ERR '+e.message;}})()")}');
+      log('   home → ${spider.eval("(function(){try{"
+          "var r=globalThis.home({});var s=JSON.stringify(r).substring(0,160);"
+          "return 'len='+(r&&r.length)+' '+s;}catch(e){return 'ERR '+e.message;}})()")}');
       log('   homeVod → ${spider.eval("(function(){try{"
-          "var r=globalThis.homeVod({});var s=JSON.stringify(r);"
-          "return (s||'').substring(0,160);}catch(e){return 'ERR '+e.message;}})()")}');
+          "var r=globalThis.homeVod({});"
+          "if(!r) return 'returned '+String(r);"
+          "var s=JSON.stringify(r);"
+          "return 'keys='+Object.keys(r).join('|')+' len='+((r.list||[]).length)"
+          "+' json='+(s||'').substring(0,120);}catch(e){return 'ERR '+e.message;}})()")}');
       log('   category → ${spider.eval("(function(){try{"
-          "var r=globalThis.category({},'0',1);var s=JSON.stringify(r);"
-          "return (s||'').substring(0,160);}catch(e){return 'ERR '+e.message;}})()")}');
+          "var r=globalThis.category('0',1);"
+          "if(!r) return 'returned '+String(r);"
+          "var s=JSON.stringify(r);"
+          "return 'keys='+Object.keys(r).join('|')+' len='+((r.list||[]).length)"
+          "+' json='+(s||'').substring(0,160);}catch(e){return 'ERR '+e.message;}})()")}');
     }
 
     if (spider.requestedUrls.isNotEmpty) {
@@ -119,8 +128,9 @@ void _entry(List<dynamic> args) {
       }
     }
     if (spider.logs.isNotEmpty) {
-      log('⑦ 脚本日志：');
-      for (final line in spider.logs.take(16)) {
+      final start = spider.logs.length > 20 ? spider.logs.length - 20 : 0;
+      log('⑦ 脚本日志（尾部 ${spider.logs.length - start}/${spider.logs.length} 条）：');
+      for (final line in spider.logs.skip(start)) {
         log('   · $line');
       }
     }
