@@ -1,0 +1,113 @@
+import 'dart:async';
+import 'dart:isolate';
+
+import 'js_spider.dart';
+
+/// 在后台 isolate 里跑 JS 自检，日志通过 SendPort 回到 UI。
+///
+/// 为什么要单独一个 isolate：`req` 是阻塞 socket，QuickJS 的 evaluate 也是
+/// 同步的，跑在 UI isolate 里就会直接 ANR（上一版就是这样被系统弹「影枢
+/// 没有响应」）。
+class JsSelfTestRunner {
+  JsSelfTestRunner({required this.proxyPort, required this.drpyUrl});
+
+  final int proxyPort;
+  final String drpyUrl;
+
+  Isolate? _isolate;
+  ReceivePort? _receive;
+
+  bool _running = false;
+
+  /// 开始自检；`onLog` 每来一行调用一次，返回的 Future 在结束时完成。
+  Future<void> run({required void Function(String line) onLog}) async {
+    if (_running) return;
+    _running = true;
+    final receive = ReceivePort();
+    _receive = receive;
+    final done = Completer<void>();
+    receive.listen((message) {
+      if (message is Map && message['done'] == true) {
+        if (!done.isCompleted) done.complete();
+      } else if (message is String) {
+        onLog(message);
+      }
+    });
+    try {
+      _isolate = await Isolate.spawn(
+        _entry,
+        <dynamic>[receive.sendPort, proxyPort, drpyUrl],
+        debugName: 'js-spider',
+      );
+      await done.future;
+    } finally {
+      _running = false;
+      _isolate?.kill(priority: Isolate.immediate);
+      _isolate = null;
+      receive.close();
+      _receive = null;
+    }
+  }
+
+  void dispose() {
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+    _receive?.close();
+    _receive = null;
+  }
+}
+
+void _entry(List<dynamic> args) {
+  final SendPort port = args[0] as SendPort;
+  final int proxyPort = args[1] as int;
+  final String drpyUrl = args[2] as String;
+
+  final stopwatch = Stopwatch()..start();
+  void log(String line) => port.send(line);
+
+  JsSpider? spider;
+  try {
+    log('① 创建 QuickJS 运行时（后台 isolate，不卡界面）…');
+    spider = JsSpider(proxyPort: proxyPort);
+    log('② 基础求值：1+1 = ${spider.eval('1+1')}');
+    log('   JSON：${spider.eval('JSON.stringify({ok:true})')}');
+
+    log('③ 同步 req 测试（饭太硬 /tv，预期 18000 字节左右的图片）…');
+    final length =
+        spider.eval("String(req('http://www.xn--sss604efuw.cc/tv').length)");
+    log('   req 返回长度：$length');
+
+    log('④ 用同一套 req 下载 drpy2.min.js（https 走本地代理）…');
+    final script = spider.eval("req('$drpyUrl')");
+    log('   脚本长度：${script.length}');
+    if (script.isEmpty || script.startsWith('ERROR:') || script.length < 1000) {
+      log('✗ 脚本没拿到，后面的检查跳过');
+    } else {
+      log('⑤ 加载脚本…');
+      spider.loadScript(script);
+      for (final name in <String>['init', 'home', 'category', 'detail', 'play', 'search']) {
+        log('   typeof $name = ${spider.eval('typeof $name')}');
+      }
+    }
+
+    if (spider.requestedUrls.isNotEmpty) {
+      log('⑥ 脚本请求过的地址：');
+      for (final url in spider.requestedUrls.take(10)) {
+        log('   · $url');
+      }
+    }
+    if (spider.logs.isNotEmpty) {
+      log('⑦ 脚本日志：');
+      for (final line in spider.logs.take(10)) {
+        log('   · $line');
+      }
+    }
+  } catch (error) {
+    log('✗ 自检中断：$error');
+  } finally {
+    spider?.dispose();
+    stopwatch.stop();
+    log('完成，用时 ${stopwatch.elapsedMilliseconds}ms');
+    port.send(<String, bool>{'done': true});
+  }
+}

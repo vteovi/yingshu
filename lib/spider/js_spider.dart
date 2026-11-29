@@ -1,24 +1,25 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_js/flutter_js.dart';
 import 'package:flutter_js/quickjs/quickjs_runtime2.dart';
-import 'package:sync_http/sync_http.dart';
 
 /// 实验性的 TVBox `type:3` / drpy JS 爬虫运行时。
 ///
-/// 目前只做「探底验证」：
-/// - 用 flutter_js（安卓走 QuickJS FFI）加载 drpy 脚本；
-/// - 把宿主函数 `req` / `log` 同步注入到 JS 全局，其中 `req` 用
-///   `sync_http` 做真正的阻塞 HTTP（drpy 内部的 `req()` 是同步调用）；
-/// - 只暴露 `eval` / `loadScript` / `call` 三个口子，真正的站点解析
-///   等验证通过后再接进 `CmsSource`。
-///
-/// 注意：`req` 是同步阻塞的，长请求会卡住 UI 线程，所以只适合在
-/// 自检页里跑，别在列表页直接用。
+/// 设计要点：
+/// - QuickJS 跑在**后台 isolate** 里（见 `js_worker.dart`），不会卡 UI；
+/// - 宿主函数 `req` / `log` / `joinUrl` 同步注入到 JS 全局；
+/// - `req` 走本地同步代理 `SyncProxyServer`：JS 侧用阻塞 socket，
+///   代理侧用 `HttpClient` 真正发请求，于是 https 也能用。
 class JsSpider {
-  JsSpider({this.userAgent = 'okhttp/3.15'}) {
+  JsSpider({required this.proxyPort, this.userAgent = 'okhttp/3.15'}) {
     _runtime = getJavascriptRuntime(xhr: false);
     _installHostFunctions();
   }
+
+  /// 本地同步代理的端口（由 UI isolate 启动后传进来）。
+  final int proxyPort;
 
   final String userAgent;
 
@@ -57,37 +58,107 @@ class JsSpider {
     }
   }
 
-  /// 同步 GET（可选 POST / 自定义头），返回响应体文本，出错返回空串。
+  /// 阻塞式请求：把目标 URL 交给本地代理，代理用 HttpClient 去拉。
   String _syncRequest(String url, dynamic options) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return '';
     requestedUrls.add(trimmed);
     try {
-      final uri = Uri.parse(trimmed);
-      final method = _optionText(options, 'method')?.toUpperCase() ?? 'GET';
-      final request = method == 'POST'
-          ? SyncHttpClient.postUrl(uri)
-          : SyncHttpClient.getUrl(uri);
-      request.headers.set('User-Agent', userAgent);
+      final method = (_optionText(options, 'method') ?? 'GET').toUpperCase();
+      final body = _optionText(options, 'data') ??
+          _optionText(options, 'body') ??
+          '';
       final headerMap = _optionMap(options, 'headers');
-      if (headerMap != null) {
-        for (final entry in headerMap.entries) {
-          request.headers.set('${entry.key}', '${entry.value}');
-        }
+      final query = <String, String>{'u': trimmed, 'm': method};
+      if (body.isNotEmpty) {
+        query['b'] = base64Url.encode(utf8.encode(body));
       }
-      if (method == 'POST') {
-        final data = _optionText(options, 'data') ??
-            _optionText(options, 'body') ??
-            '';
-        request.write(data);
+      if (headerMap != null && headerMap.isNotEmpty) {
+        final map = <String, String>{
+          for (final entry in headerMap.entries) '${entry.key}': '${entry.value}',
+        };
+        query['h'] = base64Url.encode(utf8.encode(jsonEncode(map)));
       }
-      final response = request.close();
-      return response.body ?? '';
+      final path = '/fetch?${Uri(queryParameters: query).query}';
+      final response = _socketRequest(path);
+      if (response == null) return '';
+      return response;
     } catch (error) {
       logs.add('req 失败：$trimmed → $error');
       return '';
     }
   }
+
+  /// 用阻塞 socket 打本地代理，拿到「头部 + 正文」后按类型解码。
+  String? _socketRequest(String path) {
+    RawSynchronousSocket socket;
+    try {
+      socket = RawSynchronousSocket.connectSync('127.0.0.1', proxyPort);
+    } catch (error) {
+      logs.add('连本地代理失败：$error');
+      return null;
+    }
+    try {
+      socket.writeFromSync(latin1.encode('GET $path HTTP/1.1\r\n'
+          'Host: 127.0.0.1\r\n'
+          'Connection: close\r\n'
+          '\r\n'));
+      final buffer = <int>[];
+      var headerEnd = -1;
+      var expected = -1;
+      var isBinary = false;
+      for (var i = 0; i < 4000; i++) {
+        final chunk = socket.readSync(1024);
+        if (chunk == null || chunk.isEmpty) break;
+        buffer.addAll(chunk);
+        if (headerEnd < 0) {
+          headerEnd = _indexOfHeaderEnd(buffer);
+          if (headerEnd >= 0) {
+            final head = latin1.decode(buffer.sublist(0, headerEnd + 4));
+            expected = _headerInt(head, 'content-length') ?? 0;
+            isBinary = _headerValue(head, 'x-body-binary') == '1';
+          }
+        }
+        if (headerEnd >= 0 && buffer.length - headerEnd - 4 >= expected) break;
+      }
+      if (headerEnd < 0) {
+        logs.add('代理响应缺少头部：$path');
+        return null;
+      }
+      final bodyBytes = buffer.sublist(headerEnd + 4);
+      if (isBinary) return latin1.decode(bodyBytes, allowInvalid: true);
+      return utf8.decode(bodyBytes, allowMalformed: true);
+    } finally {
+      try {
+        socket.closeSync();
+      } catch (_) {}
+    }
+  }
+
+  static int _indexOfHeaderEnd(List<int> bytes) {
+    for (var i = 0; i + 3 < bytes.length; i++) {
+      if (bytes[i] == 13 &&
+          bytes[i + 1] == 10 &&
+          bytes[i + 2] == 13 &&
+          bytes[i + 3] == 10) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  static String? _headerValue(String head, String name) {
+    for (final line in head.split('\r\n')) {
+      final lower = line.toLowerCase();
+      if (lower.startsWith('$name:')) {
+        return line.substring(name.length + 1).trim();
+      }
+    }
+    return null;
+  }
+
+  static int? _headerInt(String head, String name) =>
+      int.tryParse(_headerValue(head, name) ?? '');
 
   String _joinUrl(String base, String path) {
     if (base.isEmpty) return path;

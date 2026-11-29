@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../spider/js_spider.dart';
+import '../spider/js_worker.dart';
+import '../spider/sync_proxy.dart';
 import '../theme/app_palette.dart';
 
 /// 实验页：验证 QuickJS 能不能跑起 drpy 蜘蛛脚本、同步 `req` 通不通。
@@ -21,11 +22,13 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
 
   final List<String> _log = <String>[];
   bool _running = false;
-  JsSpider? _spider;
+  SyncProxyServer? _proxy;
+  JsSelfTestRunner? _runner;
 
   @override
   void dispose() {
-    _spider?.dispose();
+    _runner?.dispose();
+    _proxy?.dispose();
     super.dispose();
   }
 
@@ -40,64 +43,14 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
       _running = true;
       _log.clear();
     });
-
-    final stopwatch = Stopwatch()..start();
-    _append('① 创建 QuickJS 运行时…');
-    JsSpider spider;
     try {
-      spider = JsSpider();
-      _spider = spider;
+      final proxy = _proxy ??= await SyncProxyServer.start();
+      _append('本地同步代理已启动：127.0.0.1:${proxy.port}');
+      _runner = JsSelfTestRunner(proxyPort: proxy.port, drpyUrl: _drpyUrl);
+      await _runner!.run(onLog: _append);
     } catch (error) {
-      _append('✗ 运行时创建失败：$error');
-      setState(() => _running = false);
-      return;
-    }
-
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    try {
-      _append('② 基础求值：1+1 = ${spider.eval('1+1')}');
-      _append('   JSON：${spider.eval('JSON.stringify({ok:true})')}');
-
-      _append('③ 同步 req 测试（饭太硬 /tv，预期 18000 字节左右的图片）…');
-      final length = spider.eval(
-        "String(req('http://www.xn--sss604efuw.cc/tv').length)",
-      );
-      _append('   req 返回长度：$length');
-
-      _append('④ 下载 drpy2.min.js…');
-      final script = spider.eval("req('$_drpyUrl')");
-      _append('   脚本长度：${script.length}');
-
-      if (script.length < 1000 || script.startsWith('ERROR:')) {
-        _append('✗ 脚本没拿到，后面的检查跳过');
-      } else {
-        _append('⑤ 加载脚本…');
-        spider.loadScript(script);
-        _append('   typeof init = ${spider.eval('typeof init')}');
-        _append('   typeof home = ${spider.eval('typeof home')}');
-        _append('   typeof category = ${spider.eval('typeof category')}');
-        _append('   typeof detail = ${spider.eval('typeof detail')}');
-        _append('   typeof play = ${spider.eval('typeof play')}');
-        _append('   typeof search = ${spider.eval('typeof search')}');
-      }
-
-      if (spider.requestedUrls.isNotEmpty) {
-        _append('⑥ 脚本请求过的地址：');
-        for (final url in spider.requestedUrls.take(10)) {
-          _append('   · $url');
-        }
-      }
-      if (spider.logs.isNotEmpty) {
-        _append('⑦ 脚本日志：');
-        for (final line in spider.logs.take(10)) {
-          _append('   · $line');
-        }
-      }
-    } catch (error) {
-      _append('✗ 自检中断：$error');
+      _append('✗ 自检启动失败：$error');
     } finally {
-      stopwatch.stop();
-      _append('完成，用时 ${stopwatch.elapsedMilliseconds}ms');
       if (mounted) setState(() => _running = false);
     }
   }
@@ -121,8 +74,8 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
           IconButton(
             tooltip: '清空日志',
             onPressed: _running ? null : () => setState(_log.clear),
-            icon: Icon(Icons.delete_sweep_outlined,
-                color: palette.textSecondary),
+            icon:
+                Icon(Icons.delete_sweep_outlined, color: palette.textSecondary),
           ),
         ],
       ),
@@ -140,7 +93,7 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
           ),
           const SizedBox(height: 6),
           Text(
-            '注意：req 是阻塞式 HTTP，自检期间界面会卡住几秒，属正常现象。',
+            '引擎跑在后台 isolate，请求走本地代理（支持 https），自检期间界面不会卡。',
             style: TextStyle(fontSize: 11.5, color: palette.textFaint),
           ),
           const SizedBox(height: 16),
