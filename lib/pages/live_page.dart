@@ -203,10 +203,12 @@ class _LivePageState extends State<LivePage> {
   }
 
   void _openChannel(AppState app, LiveChannel channel) {
-    final list = app.liveChannels
-        .where((item) => item.group == channel.group)
-        .toList(growable: false);
-    final index = list.indexWhere((item) => item.name == channel.name);
+    // 播放器里要能直接换频道（含跨分组的），所以把全部频道一起传进去，
+    // 初始下标按「分组 + 名称」定位。
+    final list = app.liveChannels;
+    final index = list.indexWhere(
+      (item) => item.group == channel.group && item.name == channel.name,
+    );
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => LivePlayerPage(
@@ -381,39 +383,37 @@ class _ChannelGrid extends StatelessWidget {
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: palette.border, width: 0.8),
                   ),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  alignment: Alignment.center,
                   child: Stack(
-                    alignment: Alignment.center,
                     children: [
-                      Text(
-                        channel.name,
-                        maxLines: 2,
-                        textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 1.2,
-                          color: palette.textPrimary,
+                      Positioned.fill(
+                        // 底部留出一条给「N 路」角标，频道名不会被压住
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 16),
+                          child: Center(
+                            child: Text(
+                              channel.name,
+                              maxLines: 2,
+                              textAlign: TextAlign.center,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 1.2,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                       if (channel.hasBackup)
                         Positioned(
-                          right: -4,
-                          bottom: -2,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 4, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: palette.background,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '${channel.urls.length}路',
-                              style: TextStyle(
-                                fontSize: 9,
-                                color: palette.textFaint,
-                              ),
+                          right: 7,
+                          bottom: 3,
+                          child: Text(
+                            '${channel.urls.length} 路',
+                            style: TextStyle(
+                              fontSize: 9,
+                              height: 1.1,
+                              color: palette.textFaint,
                             ),
                           ),
                         ),

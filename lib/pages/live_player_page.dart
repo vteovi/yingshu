@@ -46,9 +46,16 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   late int _index;
   int _mirror = 0;
   bool _loading = true;
-  bool _playing = false;
   String? _error;
   bool _controlsVisible = true;
+
+  /// 是否已经真正出过画面。出了画面之后的缓冲不再盖全屏转圈，
+  /// 否则直播这种偶尔抖动一下的流会一直有个圈在中间转。
+  bool _started = false;
+
+  /// 断流自动重连的次数，避免死循环。
+  int _reconnectAttempt = 0;
+  Timer? _reconnectTimer;
 
   /// 每次打开算一个会话号：迟到的回调（探测完 / 定时器）对不上就直接丢弃。
   int _session = 0;
@@ -60,6 +67,11 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
 
+  /// 只有手机才强制横屏。平板本来就够宽，强制横屏反而会在返回后
+  /// 把整个应用锁在竖屏里（两边留黑边，像手机界面）。
+  bool _forceLandscape = false;
+  bool _immersiveApplied = false;
+
   LiveChannel get _channel => widget.channels[_index];
 
   @override
@@ -69,11 +81,16 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _bindStreams();
     ScreenWake.acquire();
     if (_mobile) {
-      SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
+      final shortestSide = MediaQuery.of(context).size.shortestSide;
+      _forceLandscape = shortestSide < 600;
+      if (_forceLandscape) {
+        SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      }
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      _immersiveApplied = true;
     }
     _open();
     _scheduleHide();
@@ -83,17 +100,18 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   void dispose() {
     _hideTimer?.cancel();
     _watchdog?.cancel();
+    _reconnectTimer?.cancel();
     for (final sub in _subs) {
       sub.cancel();
     }
     _player.dispose();
     ScreenWake.release();
-    if (_mobile) {
-      SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.portraitUp,
-        DeviceOrientation.landscapeLeft,
-      ]);
+    if (_immersiveApplied) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    // 恢复成「系统说了算」的四方向，别把平板锁死在竖屏
+    if (_forceLandscape) {
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     }
     super.dispose();
   }
@@ -101,18 +119,68 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   void _bindStreams() {
     _subs.add(_player.stream.playing.listen((value) {
       if (!mounted) return;
-      if (value) _watchdog?.cancel();
-      setState(() => _playing = value);
+      if (value) {
+        _watchdog?.cancel();
+        _reconnectTimer?.cancel();
+        _reconnectAttempt = 0;
+        if (!_started || _loading || _error != null) {
+          setState(() {
+            _started = true;
+            _error = null;
+            _loading = false;
+          });
+        }
+      }
+    }));
+    // 位置一旦往前走就说明真的出画面了（个别流不报 playing）
+    _subs.add(_player.stream.position.listen((value) {
+      if (!mounted || _started) return;
+      if (value > Duration.zero) {
+        setState(() {
+          _started = true;
+          _loading = false;
+          _error = null;
+        });
+        _watchdog?.cancel();
+      }
     }));
     _subs.add(_player.stream.buffering.listen((value) {
       if (!mounted) return;
-      if (value) setState(() => _loading = true);
+      // 只在还没出过画面时才盖转圈
+      if (value && !_started) setState(() => _loading = true);
     }));
     // libmpv 的报错：换下一个镜像地址；全挂了才把错误给用户看
     _subs.add(_player.stream.error.listen((message) {
       if (!mounted || message.isEmpty) return;
-      _tryNextMirror(message);
+      if (_started) {
+        _scheduleReconnect();
+      } else {
+        _tryNextMirror(message);
+      }
     }));
+  }
+
+  /// 播到一半断了：先原地重连几次，不行再换线路，不直接弹「重试」挡画面。
+  void _scheduleReconnect() {
+    if (_reconnectTimer?.isActive == true) return;
+    if (_reconnectAttempt >= 3) {
+      _reconnectAttempt = 0;
+      _tryNextMirror('断流重连失败');
+      return;
+    }
+    _reconnectAttempt++;
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(
+          content: Text('信号中断，正在重连（第 $_reconnectAttempt 次）'),
+          duration: const Duration(seconds: 2),
+        ));
+    }
+    _reconnectTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      _open(resetStart: false);
+    });
   }
 
   /// 打开当前频道的可用线路。
@@ -120,9 +188,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   /// 直播源里同一个频道往往挂了好几条地址，其中不少早就失效了（TVBox 的
   /// live.txt / iptv.php 这种尤其明显）。与其让 libmpv 在死链上一直转圈，
   /// 不如先用一次轻量 HTTP 请求探一遍，直接跳到有响应的那条。
-  Future<void> _open() async {
+  Future<void> _open({bool resetStart = true}) async {
     final session = ++_session;
     _watchdog?.cancel();
+    if (resetStart) {
+      _started = false;
+      _reconnectAttempt = 0;
+      _reconnectTimer?.cancel();
+    }
     final userAgent = context.read<AppState>().userAgent;
     final urls = _channel.urls;
     if (urls.isEmpty) {
@@ -133,7 +206,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       return;
     }
     setState(() {
-      _loading = true;
+      _loading = !_started;
       _error = null;
     });
 
@@ -199,7 +272,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _watchdog?.cancel();
     _watchdog = Timer(const Duration(seconds: 12), () {
       if (!mounted || session != _session) return;
-      if (_playing || _player.state.position > Duration.zero) return;
+      if (_started) return;
       _tryNextMirror('启动超时');
     });
   }
@@ -207,6 +280,8 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   /// 一条线路挂了就换下一条；全部试完才显示失败。
   void _tryNextMirror(String reason) {
     _watchdog?.cancel();
+    _reconnectTimer?.cancel();
+    _started = false;
     final total = _channel.urls.length;
     if (_mirror + 1 < total) {
       _mirror++;
@@ -230,14 +305,46 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   void _switchChannel(int offset) {
     if (widget.channels.length <= 1) return;
     final next = (_index + offset) % widget.channels.length;
+    _goToChannel((next + widget.channels.length) % widget.channels.length);
+  }
+
+  /// 切到指定下标的频道（频道面板、上一个/下一个共用）。
+  void _goToChannel(int index) {
+    if (index == _index) return;
     setState(() {
-      _index = (next + widget.channels.length) % widget.channels.length;
+      _index = index;
       _mirror = 0;
+      _started = false;
+      _reconnectAttempt = 0;
     });
+    _reconnectTimer?.cancel();
     _open();
   }
 
+  /// 频道面板：按分组列出全部频道，点一下直接切，不用退回列表页。
+  Future<void> _showChannelSheet() async {
+    final selected = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: const Color(0xFF0B1220),
+      showDragHandle: true,
+      isScrollControlled: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.75,
+      ),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (_) => _ChannelSheet(
+        channels: widget.channels,
+        currentIndex: _index,
+      ),
+    );
+    if (selected != null && mounted) _goToChannel(selected);
+  }
+
   void _retry() {
+    _reconnectTimer?.cancel();
+    _reconnectAttempt = 0;
     _mirror = 0;
     _open();
   }
@@ -273,8 +380,9 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 fit: BoxFit.contain,
               ),
             ),
-            if (_loading) const Center(child: CircularProgressIndicator()),
-            if (_error != null)
+            if (_loading && !_started)
+              const Center(child: CircularProgressIndicator()),
+            if (_error != null && !_started)
               Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
@@ -350,8 +458,8 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                   ),
                 ),
                 Text(
-                  '${widget.group} · ${_index + 1}/${widget.channels.length}'
-                  '${_playing ? '' : ' · 加载中'}',
+                  '${_channel.group} · ${_index + 1}/${widget.channels.length}'
+                  '${_started ? '' : ' · 连接中'}',
                   style: const TextStyle(color: Colors.white60, fontSize: 11),
                 ),
               ],
@@ -383,26 +491,199 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
           colors: [Color(0xCC000000), Color(0x00000000)],
         ),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 14),
+      padding: const EdgeInsets.fromLTRB(10, 24, 10, 14),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
-          TextButton.icon(
-            onPressed: () => _switchChannel(-1),
-            icon: const Icon(Icons.skip_previous, color: Colors.white),
-            label: const Text('上一个', style: TextStyle(color: Colors.white)),
+          _BarButton(
+            icon: Icons.skip_previous,
+            label: '上一个',
+            onTap: () => _switchChannel(-1),
           ),
-          TextButton.icon(
-            onPressed: _retry,
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            label: const Text('重播', style: TextStyle(color: Colors.white)),
+          _BarButton(
+            icon: Icons.view_list_outlined,
+            label: '频道',
+            onTap: _showChannelSheet,
+            emphasized: true,
           ),
-          TextButton.icon(
-            onPressed: () => _switchChannel(1),
-            icon: const Icon(Icons.skip_next, color: Colors.white),
-            label: const Text('下一个', style: TextStyle(color: Colors.white)),
+          _BarButton(
+            icon: Icons.refresh,
+            label: '重播',
+            onTap: _retry,
+          ),
+          _BarButton(
+            icon: Icons.skip_next,
+            label: '下一个',
+            onTap: () => _switchChannel(1),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 播放页底部的一个图标按钮（深色底上保持白字）。
+class _BarButton extends StatelessWidget {
+  const _BarButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.emphasized = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = emphasized ? const Color(0xFF8FB6FF) : Colors.white;
+    return TextButton(
+      onPressed: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 22),
+          const SizedBox(height: 3),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: emphasized ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 频道面板：按分组铺开全部频道，点哪个就切哪个。
+class _ChannelSheet extends StatelessWidget {
+  const _ChannelSheet({required this.channels, required this.currentIndex});
+
+  final List<LiveChannel> channels;
+  final int currentIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    // 保持原始顺序，按分组切段
+    final groups = <String, List<MapEntry<int, LiveChannel>>>{};
+    for (var i = 0; i < channels.length; i++) {
+      final channel = channels[i];
+      if (channel.name.isEmpty) continue;
+      groups.putIfAbsent(channel.group, () => <MapEntry<int, LiveChannel>>[])
+          .add(MapEntry<int, LiveChannel>(i, channel));
+    }
+
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 6),
+            child: Row(
+              children: [
+                const Text(
+                  '选择频道',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '共 ${channels.length} 个',
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close, size: 18, color: Colors.white54),
+                ),
+              ],
+            ),
+          ),
+          Flexible(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
+              children: [
+                for (final entry in groups.entries) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(2, 10, 2, 8),
+                    child: Text(
+                      entry.key,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final item in entry.value)
+                        _ChannelChip(
+                          name: item.value.name,
+                          selected: item.key == currentIndex,
+                          onTap: () => Navigator.of(context).pop(item.key),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChannelChip extends StatelessWidget {
+  const _ChannelChip({
+    required this.name,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String name;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? const Color(0x334D8DFF) : const Color(0xFF151B26),
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? const Color(0xFF4D8DFF) : Colors.transparent,
+              width: 0.8,
+            ),
+          ),
+          child: Text(
+            name,
+            style: TextStyle(
+              fontSize: 12.5,
+              color: selected
+                  ? const Color(0xFF9CC0FF)
+                  : const Color(0xCCFFFFFF),
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
       ),
     );
   }
