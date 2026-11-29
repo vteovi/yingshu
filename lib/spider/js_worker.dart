@@ -128,13 +128,31 @@ void _entry(List<dynamic> args) {
             "}catch(e){return 'ERR '+e.message;}})()")}');
         log('     home → ${spider.eval("(function(){try{"
             "var r=globalThis.home({});"
-            "return '分类数='+((r&&r.class&&r.class.length)||0);"
+            "if(typeof r==='string') r=JSON.parse(r);"
+            "if(!r) return 'returned '+String(r);"
+            "var c=r.class||[];"
+            "return '分类数='+c.length+' 首个='+(c[0]?c[0].type_name:'-');"
             "}catch(e){return 'ERR '+e.message;}})()")}');
         log('     category → ${spider.eval("(function(){try{"
             "var r=globalThis.category('$tid',1);"
+            "if(typeof r==='string') r=JSON.parse(r);"
             "if(!r) return 'returned '+String(r);"
             "var list=r.list||[];"
-            "return '条数='+list.length+' 首条='+JSON.stringify(list[0]||{}).substring(0,140);"
+            "var first=list[0]||{};"
+            "globalThis.__dbgFirst=first;"
+            "return '条数='+list.length+' 首条='+(first.vod_name||'-')"
+            "+' id='+(first.vod_id||'-')"
+            "+' 备注='+(first.vod_remarks||'-');"
+            "}catch(e){return 'ERR '+e.message;}})()")}');
+        log('     detail → ${spider.eval("(function(){try{"
+            "var f=globalThis.__dbgFirst;"
+            "if(!f||f.vod_id===undefined) return '无首条可查';"
+            "var d=globalThis.detail(f.vod_id);"
+            "if(typeof d==='string') d=JSON.parse(d);"
+            "var one=(d.list||[])[0]||{};"
+            "return '片名='+(one.vod_name||'-')"
+            "+' 线路='+(one.vod_play_from||'-')"
+            "+' 剧集串长度='+((one.vod_play_url||'').length);"
             "}catch(e){return 'ERR '+e.message;}})()")}');
       }
     }
