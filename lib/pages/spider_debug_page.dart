@@ -48,6 +48,12 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
       _append('本地同步代理已启动：127.0.0.1:${proxy.port}');
       _runner = JsSelfTestRunner(proxyPort: proxy.port, drpyUrl: _drpyUrl);
       await _runner!.run(onLog: _append);
+      if (proxy.errors.isNotEmpty) {
+        _append('⑧ 代理层失败记录：');
+        for (final line in proxy.errors.take(6)) {
+          _append('   · $line');
+        }
+      }
     } catch (error) {
       _append('✗ 自检启动失败：$error');
     } finally {

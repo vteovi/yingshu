@@ -17,7 +17,8 @@ class SyncProxyServer {
 
   final ServerSocket _server;
   final String userAgent;
-  HttpClient? _client;
+  /// 代理层最近失败过的请求（自检时打印，便于定位网络问题）。
+  final List<String> errors = <String>[];
 
   int get port => _server.port;
 
@@ -77,9 +78,6 @@ class SyncProxyServer {
     String? bodyParam,
     String? headerParam,
   ) async {
-    final client = _client ??= HttpClient()..connectionTimeout =
-        const Duration(seconds: 15);
-    // 基础信息 + 少量头部，避免被当成机器人
     final headers = <String, String>{
       'User-Agent': userAgent,
       'Accept': '*/*',
@@ -97,24 +95,40 @@ class SyncProxyServer {
       } catch (_) {}
     }
 
-    final request = await client.openUrl(method, target);
-    request.followRedirects = true;
-    headers.forEach((key, value) => request.headers.set(key, value, preserveHeaderCase: true));
-    if (bodyParam != null && bodyParam.isNotEmpty) {
-      final bytes = base64Url.decode(base64Url.normalize(bodyParam));
-      request.add(bytes);
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 30)
+        ..autoUncompress = true;
+      try {
+        final request = await client.openUrl(method, target);
+        request.followRedirects = true;
+        headers.forEach(
+            (key, value) => request.headers.set(key, value, preserveHeaderCase: true));
+        if (bodyParam != null && bodyParam.isNotEmpty) {
+          request.add(base64Url.decode(base64Url.normalize(bodyParam)));
+        }
+        final response =
+            await request.close().timeout(const Duration(seconds: 60));
+        final bytes = await response
+            .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk))
+            .timeout(const Duration(seconds: 60));
+        final contentType = response.headers.contentType?.toString() ??
+            response.headers.value('content-type') ??
+            'application/octet-stream';
+        final isText = _looksTextual(contentType);
+        await _reply(socket, response.statusCode, contentType, bytes,
+            binary: !isText);
+        return;
+      } catch (error) {
+        lastError = error;
+        errors.add('$target → $error');
+      } finally {
+        client.close(force: true);
+      }
     }
-    final response = await request.close().timeout(const Duration(seconds: 20));
-    final bytes = await response
-        .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk))
-        .timeout(const Duration(seconds: 20));
-
-    final contentType = response.headers.contentType?.toString() ??
-        response.headers.value('content-type') ??
-        'application/octet-stream';
-    final isText = _looksTextual(contentType);
-    await _reply(socket, response.statusCode, contentType, bytes,
-        binary: !isText);
+    await _reply(socket, 599, 'text/plain; charset=utf-8',
+        'proxy error: ${lastError ?? 'unknown'}', binary: false);
   }
 
   static bool _looksTextual(String contentType) {
@@ -152,8 +166,6 @@ class SyncProxyServer {
   }
 
   Future<void> dispose() async {
-    _client?.close(force: true);
-    _client = null;
     await _server.close();
   }
 }

@@ -58,14 +58,41 @@ class JsSpider {
       logs.add('模块找不到：$name');
       return '';
     }
-    final source = _syncRequest(url, null);
+    var source = _syncRequest(url, null);
+    var usedUrl = url;
+    final alternate = _alternateUrl(url);
+    if (source.isEmpty && alternate != null) {
+      logs.add('主地址失败，改直连：$alternate');
+      source = _syncRequest(alternate, null);
+      usedUrl = alternate;
+    }
     if (source.isEmpty) {
       logs.add('模块下载为空：$name → $url');
       return '';
     }
-    logs.add('模块已加载：$name → $url（${source.length} 字符）');
+    if (source.length < 300) {
+      logs.add('模块内容过短（${source.length} 字符）：${source.replaceAll('\n', ' ')}');
+    }
+    logs.add('模块已加载：$name → $usedUrl（${source.length} 字符）');
     _moduleCache[name] = source;
     return source;
+  }
+
+  /// 代理前缀下载失败时，退回直连 GitHub 的地址。
+  static String? _alternateUrl(String url) {
+    const proxies = <String>[
+      'https://ghproxy.net/',
+      'https://gh-proxy.com/',
+      'https://gh-proxy.net/',
+      'https://ghfast.top/',
+    ];
+    for (final proxy in proxies) {
+      if (url.startsWith(proxy)) {
+        final inner = url.substring(proxy.length);
+        if (inner.startsWith('http')) return inner;
+      }
+    }
+    return null;
   }
 
   /// 把 `assets://`、`./`、`../` 这类模块名换成真实地址。
