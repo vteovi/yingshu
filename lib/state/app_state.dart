@@ -11,6 +11,7 @@ import '../data/local_store.dart';
 import '../data/subscription.dart';
 import '../data/tvbox_config.dart';
 import '../models/cms_source.dart';
+import '../models/js_site.dart';
 import '../models/live_channel.dart';
 import '../models/media_record.dart';
 import '../models/source_health.dart';
@@ -385,6 +386,10 @@ class AppState extends ChangeNotifier {
       }
     }
     final liveChannelsRaw = _store.readMap(LocalStore.keyLiveChannels);
+    for (final map in _store.readList(LocalStore.keyDrpySites)) {
+      final site = DrpySite.fromJson(map);
+      if (site.ruleUrl.isNotEmpty) _drpySites.add(site);
+    }
     for (final entry in liveChannelsRaw.entries) {
       final list = entry.value;
       if (list is! List) continue;
@@ -588,6 +593,7 @@ class AppState extends ChangeNotifier {
   Future<int> importFromUrl(String url) async {
     final bundle = await _fetcher.fetchBundle(url);
     _lastSpiderCount = bundle.spiderSites;
+    _lastDrpyImportCount = await importDrpySites(bundle.drpySites);
     final added = await importSources(bundle.sources);
     _lastLiveImportCount = await importLiveSources(bundle.liveSources);
     return added;
@@ -597,9 +603,57 @@ class AppState extends ChangeNotifier {
   Future<int> importFromText(String text) async {
     final bundle = parseSourceBundle(text);
     _lastSpiderCount = bundle.spiderSites;
+    _lastDrpyImportCount = await importDrpySites(bundle.drpySites);
     final added = await importSources(bundle.sources);
     _lastLiveImportCount = await importLiveSources(bundle.liveSources);
     return added;
+  }
+
+  /// drpy（type:3）站点：导入时按规则地址去重，已有就不再加。
+  final List<DrpySite> _drpySites = <DrpySite>[];
+  List<DrpySite> get drpySites => List<DrpySite>.unmodifiable(_drpySites);
+
+  int _lastDrpyImportCount = 0;
+  int get lastDrpyImportCount => _lastDrpyImportCount;
+  int get drpySiteCount => _drpySites.length;
+
+  Future<int> importDrpySites(List<DrpySite> sites) async {
+    var added = 0;
+    for (final site in sites) {
+      if (site.ruleUrl.isEmpty) continue;
+      final exists = _drpySites.any((item) => item.ruleUrl == site.ruleUrl);
+      if (exists) continue;
+      _drpySites.add(site);
+      added++;
+    }
+    if (added > 0) {
+      await _persistDrpySites();
+      notifyListeners();
+    }
+    return added;
+  }
+
+  Future<void> removeDrpySite(DrpySite site) async {
+    final before = _drpySites.length;
+    _drpySites.removeWhere((item) => item.ruleUrl == site.ruleUrl);
+    if (_drpySites.length != before) {
+      await _persistDrpySites();
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearDrpySites() async {
+    if (_drpySites.isEmpty) return;
+    _drpySites.clear();
+    await _persistDrpySites();
+    notifyListeners();
+  }
+
+  Future<void> _persistDrpySites() {
+    return _store.writeList(
+      LocalStore.keyDrpySites,
+      _drpySites.map((site) => site.toJson()).toList(growable: false),
+    );
   }
 
   Future<void> _persistSources() {

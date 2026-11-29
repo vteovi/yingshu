@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../core/json_relaxed.dart';
 import '../core/tvbox_crypto.dart';
 import '../models/cms_source.dart';
+import '../models/js_site.dart';
 import '../models/live_channel.dart';
 
 /// 一次解析的结果：可直接入库的接口源 + 需要再拉一层的 TVBox 订阅地址 + 直播源。
@@ -12,6 +13,7 @@ class SourceBundle {
     this.subscriptionUrls = const <String>[],
     this.liveSources = const <LiveSource>[],
     this.spiderSites = 0,
+    this.drpySites = const <DrpySite>[],
   });
 
   final List<CmsSource> sources;
@@ -23,8 +25,10 @@ class SourceBundle {
   final List<LiveSource> liveSources;
 
   /// 被识别到但跑不了的 spider 站点数量（`type:3`、`csp_*`、drpy js）。
-  /// 影枢没有 JS 解析引擎，这些站点只能提示用户，不能当接口用。
   final int spiderSites;
+
+  /// 能交给 drpy 引擎跑的站点（`ext` 是规则 js 地址的那部分）。
+  final List<DrpySite> drpySites;
 
   bool get isEmpty =>
       sources.isEmpty && subscriptionUrls.isEmpty && liveSources.isEmpty;
@@ -87,10 +91,12 @@ SourceBundle parseSourceBundle(String text) {
     collectUrls(key);
   }
 
+  final drpy = <DrpySite>[];
   for (final key in const ['sites', 'list', 'data', 'sources']) {
     final value = decoded[key];
     if (value is! List) continue;
     spiders += _countSpiderSites(value);
+    drpy.addAll(_collectDrpySites(value));
     sources.addAll(_parseJsonList(value));
   }
 
@@ -105,7 +111,36 @@ SourceBundle parseSourceBundle(String text) {
     subscriptionUrls: urls.toSet().toList(growable: false),
     liveSources: _collectLiveSources(decoded),
     spiderSites: spiders,
+    drpySites: drpy,
   );
+}
+
+/// 收「drpy 能跑」的站点：`ext` 是规则 js 地址（http 开头）的那些。
+/// 其它 spider 站点（csp_ 需要 Java 的 jar）跑不了，只计入数量。
+List<DrpySite> _collectDrpySites(List<dynamic> sites) {
+  final out = <DrpySite>[];
+  for (final item in sites) {
+    if (item is! Map) continue;
+    final type = item['type'];
+    final api = (item['api'] ?? '').toString().toLowerCase();
+    final ext = (item['ext'] ?? '').toString().trim();
+    final looksDrpy = (type is int && type == 3) ||
+        api.contains('drpy') ||
+        api.endsWith('.js');
+    if (!looksDrpy) continue;
+    if (!ext.startsWith('http')) continue;
+    final name = (item['name'] ?? '').toString().trim();
+    out.add(DrpySite(
+      name: name.isEmpty ? '未命名 JS 站点' : name,
+      ruleUrl: ext,
+    ));
+  }
+  // 同一个规则地址只留一条（多分类配置里常重复）
+  final unique = <String, DrpySite>{};
+  for (final site in out) {
+    unique.putIfAbsent('${site.name}|${site.ruleUrl}', () => site);
+  }
+  return unique.values.toList(growable: false);
 }
 
 /// 统计「必须靠 JS/spider 引擎解析」的站点：`type:3`、`csp_*`、`*.js`。

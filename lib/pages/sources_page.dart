@@ -11,6 +11,7 @@ import '../models/cms_source.dart';
 import '../models/source_health.dart';
 import '../state/app_state.dart';
 import '../widgets/brand_mark.dart';
+import 'js_sites_page.dart';
 import 'source_edit_page.dart';
 import '../theme/app_palette.dart';
 
@@ -27,6 +28,19 @@ class SourcesPage extends StatelessWidget {
       appBar: AppBar(
         title: const Text('订阅源管理'),
         actions: [
+          IconButton(
+            tooltip: app.drpySiteCount > 0
+                ? 'JS 站点（${app.drpySiteCount}）'
+                : 'JS 站点',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => JsSitesPage(state: app)),
+            ),
+            icon: Badge(
+              isLabelVisible: app.drpySiteCount > 0,
+              label: Text('${app.drpySiteCount}'),
+              child: const Icon(Icons.extension_outlined),
+            ),
+          ),
           IconButton(
             tooltip: app.checking ? '正在检测…' : '检测可用性',
             onPressed: app.checking ? null : () => _runCheck(context, app),
@@ -253,6 +267,7 @@ class SourcesPage extends StatelessWidget {
     }
 
     var added = await app.importSources(bundle.sources);
+    final drpyAdded = await app.importDrpySites(bundle.drpySites);
     final liveAdded = await app.importLiveSources(bundle.liveSources);
     for (final url in bundle.subscriptionUrls) {
       try {
@@ -267,7 +282,8 @@ class SourcesPage extends StatelessWidget {
         (added == 0
                 ? '这些源都已存在，原有 ${app.sources.length} 个源保留'
                 : '导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留') +
-            (liveAdded > 0 ? '；另识别 ${liveAdded} 个直播源，到「直播」页刷新即可播放' : ''));
+            (liveAdded > 0 ? '；另识别 ${liveAdded} 个直播源，到「直播」页刷新即可播放' : '') +
+            (drpyAdded > 0 ? '；另收下 $drpyAdded 个 JS 站点，可在「JS 站点」里打开' : ''));
   }
 
   /// 本地 JSON / TXT 文件导入（TVBox 配置文件、影枢导出文件都可以）。
@@ -353,17 +369,20 @@ class SourcesPage extends StatelessWidget {
       if (!context.mounted) return;
       final liveAdded = app.lastLiveImportCount;
       final spiders = app.lastSpiderCount;
+      final drpyAdded = app.lastDrpyImportCount;
       String message;
       if (added == 0 && spiders > 0) {
-        message = liveAdded > 0
-            ? '这个配置的视频站点都是 JS 解析类型（$spiders 个），影枢跑不了；已识别 $liveAdded 个直播源，可在直播页使用'
-            : '这个配置的 $spiders 个站点都是 JS 解析类型（spider），影枢目前只支持苹果CMS采集接口，导不了';
+        message = drpyAdded > 0
+            ? '已收下 $drpyAdded 个 JS 站点（共 $spiders 个 spider 站点），在「JS 站点」里可以打开'
+            : '这个配置的 $spiders 个站点都是 JS 解析类型（spider），没有可用的规则脚本';
+        if (liveAdded > 0) message += '；另识别 $liveAdded 个直播源';
       } else if (added == 0) {
         message = '订阅内容中的源都已存在，原有 ${app.sources.length} 个源保留';
       } else {
         message = '订阅导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留';
       }
       if (added > 0 && liveAdded > 0) message += '；另识别 $liveAdded 个直播源';
+      if (added > 0 && drpyAdded > 0) message += '；另收下 $drpyAdded 个 JS 站点';
       _snack(context, message);
     } catch (error) {
       if (!context.mounted) return;

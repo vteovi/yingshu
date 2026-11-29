@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.41.16+4116`
+- 版本：`0.42.0+4200`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -138,8 +138,11 @@ tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 - 兼容中文域名（`www.饭太硬.cc` 这类自动转 punycode）与按 UA 分发的配置站；TVBox 加密配置（前置 `//` 注释也能正确解密）
 - 兼容「图片伪装配置」：服务器以 `image/x-ms-bmp` 返回一张 JPEG，真正的 TVBox 配置藏在文件尾的 `<前缀>**<base64>` 里，会自动解出来再解析
 - 配置里的 `//` 注释和尾逗号会先宽容化再 `jsonDecode`，不会因为一处注释整份失败
-- 只支持苹果CMS采集接口；配置里 `type:3` / `csp_*` / drpy 这类需要 JS 引擎的站点会跳过，并在提示里写明「N 个站点需要 JS 解析」
-- 设置 → 实验室里有「JS 爬虫自检」（实验页）：用 flutter_js（安卓跑 QuickJS）加载 drpy2.min.js，并验证宿主注入的同步 `req()` 能否真正取到网页，先确认可行性再谈接入
+- 只支持苹果CMS采集接口 + drpy JS 站点；`csp_*` 这类需要 Java jar 的站点仍会跳过
+- **JS 站点（type:3 / drpy）已经接入**：导入 TVBox 配置时，凡是 `ext` 指向规则 `.js` 的站点会收进「JS 站点」，订阅源管理右上角的扩展图标进入，点开即可浏览分类、片单、详情和播放
+- 引擎侧：`flutter_js`（安卓 QuickJS）跑在内层 isolate，`req/log/local/pdfh/pdfa/pd` 全部由宿主注入；`req` 返回 `{content,headers,code}`、`request()` 返回正文，和 TVBox 的约定一致
+- drpy 的 12 个依赖（drpy2 / cheerio / crypto-js / node-rsa / pako / 模板 / gbk / json5 / jinja / uri / sortName / lf_live）全部内置在 `assets/js/`，离线加载，不再依赖 GitHub 可达性
+- 设置 → 实验室里有「JS 爬虫自检」：验证引擎、内置脚本、以及 88看球 这类站点能否真抓到片单（自检只作诊断，日常用「JS 站点」页）
 - 自检引擎跑在独立 isolate，`req` 走本地 `127.0.0.1` 同步代理（真正请求由 `HttpClient` 异步完成），所以 https 可用、也不会再卡住界面触发「应用无响应」
 - `third_party/flutter_js` 是 flutter_js 的本地副本：原版安卓模块 Java 编译目标 11、Kotlin 目标 1.8，Gradle 9 会报「Inconsistent JVM Target Compatibility」，副本里已统一到 11（`pubspec.yaml` 用 `dependency_overrides` 指过去）
 - 直播用 media_kit（libmpv）内核，手机端进直播页自动横屏 + 沉浸式 + 常亮，点画面显隐控件

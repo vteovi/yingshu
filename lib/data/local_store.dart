@@ -20,6 +20,9 @@ class LocalStore {
   static const String keyLiveSources = 'live_sources_v1';
   static const String keyLiveChannels = 'live_channels_v1';
 
+  /// drpy（type:3）站点：名字 + 规则 js 地址。
+  static const String keyDrpySites = 'drpy_sites_v1';
+
   /// 首页数据缓存（每个源一份），冷启动先用它出图，再后台刷新。
   static String indexCacheKey(String sourceId) => 'cms_index_cache_v1_$sourceId';
 
