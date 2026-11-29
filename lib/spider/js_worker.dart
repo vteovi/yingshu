@@ -90,6 +90,7 @@ void _entry(List<dynamic> args) {
       log('✗ 脚本没拿到，后面的检查跳过');
     } else {
       log('⑤ 以 ES 模块方式加载 drpy2.min.js（它全是 import，普通 eval 跑不了）…');
+      log('   ${spider.installHtmlParser()}');
       log('   ${spider.loadModule(script, name: 'drpy2.min.js')}');
       log('   ${spider.exposeModule('drpy2.min.js')}');
       log('   typeof __drpy = ${spider.eval('typeof __drpy')}');

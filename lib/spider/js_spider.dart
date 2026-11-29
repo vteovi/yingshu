@@ -146,7 +146,111 @@ class JsSpider {
       return message;
     }
     return '模块加载完成：$name';
-  }  void _installHostFunctions() {
+  }
+
+  /// drpy 假定宿主已提供 `pdfh / pdfa / pd`（TVBox 里是 Java 实现的 jsoup 选择器）。
+  /// 这里用 cheerio 顶上，否则加载 drpy 会直接 `ReferenceError: 'pdfh' is not defined`。
+  static const String _parserBootstrap = r'''
+(function () {
+  var c = globalThis.__cheerio;
+  if (!c || typeof c.load !== 'function') return 'no-cheerio';
+  var ATTR = /^(href|src|style|title|alt|value|url|poster|data-[a-z0-9_-]+|onclick|target|type|name|content)$/i;
+  var TAG = /^(a|b|i|p|li|ul|div|span|img|em|td|tr|table|body|html|h[1-6]|br|input|form|strong|small|font|video|source|iframe|hr|dd|dt|dl|nav|header|footer)$/i;
+  function splitRule(rule) {
+    var steps = String(rule == null ? '' : rule).split('&&')
+      .map(function (s) { return s.trim(); })
+      .filter(function (s) { return s.length > 0; });
+    var tail = '';
+    if (steps.length > 1) {
+      var last = steps[steps.length - 1];
+      if (last === 'Text' || last === 'Html' || last === 'text' || last === 'html') {
+        tail = last; steps.pop();
+      } else if (ATTR.test(last) && !TAG.test(last) && !/[.#\[\] >+~*:]/.test(last)) {
+        tail = '@' + last.replace(/^@/, ''); steps.pop();
+      }
+    } else if (steps.length === 1) {
+      var only = steps[0];
+      if (only === 'Text' || only === 'Html') { tail = only; steps.pop(); }
+    }
+    return { sel: steps.join(' '), tail: tail };
+  }
+  function pick(html, rule) {
+    var p = splitRule(rule);
+    if (!p.sel) return { nodes: null, tail: p.tail };
+    var doc = c.load(String(html == null ? '' : html));
+    return { doc: doc, nodes: doc(p.sel), tail: p.tail };
+  }
+  function valueOf(node, tail) {
+    if (!node || !node.length) return '';
+    var el = node.first();
+    if (tail === 'Html' || tail === 'html') return el.html() || '';
+    if (tail.indexOf('@') === 0) return el.attr(tail.slice(1)) || '';
+    return el.text().trim();
+  }
+  globalThis.pdfh = function (html, rule) {
+    try { var r = pick(html, rule); return valueOf(r.nodes, r.tail); }
+    catch (e) {
+      if (globalThis.log) globalThis.log('pdfh 失败：' + rule + ' → ' + (e && e.message));
+      return '';
+    }
+  };
+  globalThis.pdfa = function (html, rule) {
+    try {
+      var r = pick(html, rule);
+      var arr = [];
+      if (!r.nodes || !r.nodes.length) return arr;
+      r.nodes.each(function (i, el) {
+        if (r.tail.indexOf('@') === 0) arr.push(c(el).attr(r.tail.slice(1)) || '');
+        else if (r.tail === 'Text' || r.tail === 'text') arr.push(c(el).text().trim());
+        else arr.push(c.html(el));
+      });
+      return arr;
+    } catch (e) {
+      if (globalThis.log) globalThis.log('pdfa 失败：' + rule + ' → ' + (e && e.message));
+      return [];
+    }
+  };
+  globalThis.pd = function (html, rule, base) {
+    try {
+      var v = globalThis.pdfh(html, rule);
+      if (!v) return '';
+      if (/^http/i.test(v)) return v;
+      return globalThis.joinUrl ? globalThis.joinUrl(String(base || ''), v) : v;
+    } catch (e) { return ''; }
+  };
+  return 'parser-ready';
+})();
+''';
+
+  /// 把 cheerio 和 drpy 需要的选择器函数装进全局。
+  String installHtmlParser() {
+    final probe = _runtime.evaluate(
+      "import * as c from 'assets://js/lib/cheerio.min.js';\n"
+          "globalThis.__cheerio = (c && typeof c.load === 'function') ? c : "
+          "((c && c.default && typeof c.default.load === 'function') ? c.default : null);\n"
+          "'ok';",
+      name: '<cheerio>',
+      evalFlags: JSEvalFlag.MODULE,
+    );
+    if (probe.isError) {
+      final message = 'cheerio 载入失败：${probe.stringResult}';
+      logs.add(message);
+      return message;
+    }
+    logs.add('cheerio 已挂载：typeof load = '
+        '${eval('typeof (globalThis.__cheerio && globalThis.__cheerio.load)')}');
+    final result = _runtime.evaluate(_parserBootstrap, name: '<parser>');
+    if (result.isError) {
+      final message = '选择器注入失败：${result.stringResult}';
+      logs.add(message);
+      return message;
+    }
+    final message = '选择器注入：${result.stringResult}';
+    logs.add(message);
+    return message;
+  }
+
+  void _installHostFunctions() {
     // 和包内部装 sendMessage 一样的做法：拿一个 setter 函数，再用它把
     // Dart 闭包装到 globalThis 上（JSInvokable 是同步调用）。
     final setter = _runtime.evaluate('(k, v) => { this[k] = v; }').rawResult;
