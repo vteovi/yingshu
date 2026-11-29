@@ -9,10 +9,17 @@ import 'js_spider.dart';
 /// 同步的，跑在 UI isolate 里就会直接 ANR（上一版就是这样被系统弹「影枢
 /// 没有响应」）。
 class JsSelfTestRunner {
-  JsSelfTestRunner({required this.proxyPort, required this.drpyUrl});
+  JsSelfTestRunner({
+    required this.proxyPort,
+    required this.drpyUrl,
+    this.modules = const <String, String>{},
+  });
 
   final int proxyPort;
   final String drpyUrl;
+
+  /// `assets/js/` 里的内置脚本（文件名 → 源码），有就完全不联网。
+  final Map<String, String> modules;
 
   ReceivePort? _receive;
 
@@ -35,7 +42,7 @@ class JsSelfTestRunner {
     try {
       await Isolate.spawn(
         _entry,
-        <dynamic>[receive.sendPort, proxyPort, drpyUrl],
+        <dynamic>[receive.sendPort, proxyPort, drpyUrl, modules],
         debugName: 'js-spider',
       );
       await done.future;
@@ -59,6 +66,7 @@ void _entry(List<dynamic> args) {
   final SendPort port = args[0] as SendPort;
   final int proxyPort = args[1] as int;
   final String drpyUrl = args[2] as String;
+  final modules = (args[3] as Map).cast<String, String>();
 
   final stopwatch = Stopwatch()..start();
   void log(String line) => port.send(line);
@@ -71,6 +79,7 @@ void _entry(List<dynamic> args) {
       proxyPort: proxyPort,
       moduleBaseUrl: moduleBase,
       assetBaseUrl: moduleBase,
+      localModules: modules,
     );
     log('② 基础求值：1+1 = ${spider.eval('1+1')}');
     log('   JSON：${spider.eval('JSON.stringify({ok:true})')}');
@@ -81,9 +90,10 @@ void _entry(List<dynamic> args) {
     log('   req 返回长度：$length');
     log('   前 40 字符：${spider.eval(r"JSON.stringify(req('http://www.xn--sss604efuw.cc/tv').slice(0,40))")}');
 
-    log('④ 用同一套 req 下载 drpy2.min.js（https 走本地代理）…');
-    final script = spider.eval("req('$drpyUrl')");
-    log('   脚本长度：${script.length}');
+    log('④ 准备 drpy2.min.js…');
+    final builtin = modules['drpy2.min.js'] ?? '';
+    final script = builtin.isNotEmpty ? builtin : spider.eval("req('$drpyUrl')");
+    log('   ${builtin.isNotEmpty ? '用内置脚本' : '从网络下载'}，长度：${script.length}');
     if (script.isEmpty || script.startsWith('ERROR:') || script.length < 1000) {
       log('✗ 脚本没拿到，后面的检查跳过');
     } else {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../spider/js_bundle.dart';
 import '../spider/js_worker.dart';
 import '../spider/sync_proxy.dart';
 import '../theme/app_palette.dart';
@@ -24,6 +25,7 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
   bool _running = false;
   SyncProxyServer? _proxy;
   JsSelfTestRunner? _runner;
+  Map<String, String>? _bundle;
 
   @override
   void dispose() {
@@ -46,7 +48,15 @@ class _SpiderDebugPageState extends State<SpiderDebugPage> {
     try {
       final proxy = _proxy ??= await SyncProxyServer.start();
       _append('本地同步代理已启动：127.0.0.1:${proxy.port}');
-      _runner = JsSelfTestRunner(proxyPort: proxy.port, drpyUrl: _drpyUrl);
+      _bundle ??= await loadJsBundle();
+      final bundle = _bundle!;
+      final totalKb = bundle.values.fold<int>(0, (sum, s) => sum + s.length) ~/ 1024;
+      _append('内置脚本 ${bundle.length}/${kJsBundleFiles.length} 个，约 $totalKb KB');
+      _runner = JsSelfTestRunner(
+        proxyPort: proxy.port,
+        drpyUrl: _drpyUrl,
+        modules: bundle,
+      );
       await _runner!.run(onLog: _append);
       if (proxy.errors.isNotEmpty) {
         _append('⑧ 代理层失败记录：');

@@ -18,6 +18,7 @@ class JsSpider {
     this.userAgent = 'okhttp/3.15',
     this.moduleBaseUrl,
     this.assetBaseUrl,
+    this.localModules,
   }) {
     _runtime = QuickJsRuntime2(
       moduleHandler: _moduleSource,
@@ -35,6 +36,9 @@ class JsSpider {
 
   /// drpy 脚本自身所在目录，用来解析 `./xxx.js`、`../js/xxx.js`。
   final String? moduleBaseUrl;
+
+  /// 打包进 `assets/js/` 的依赖（文件名 → 内容），有就优先本地，不再联网。
+  final Map<String, String>? localModules;
 
   /// 解析 `assets://js/lib/xxx.js` 时替换成的真实地址前缀。
   final String? assetBaseUrl;
@@ -60,24 +64,45 @@ class JsSpider {
       logs.add('模块找不到：$name');
       return '';
     }
+    // 内置在 assets/js 里的依赖优先用本地副本（不走网络、不受 GitHub 可达性影响）
+    final baseName = name.contains('/') ? name.substring(name.lastIndexOf('/') + 1) : name;
+    final builtin = localModules?[baseName] ?? localModules?[name];
+    if (builtin != null && builtin.length > 100) {
+      logs.add('本地模块：$baseName（${builtin.length} 字符）');
+      _moduleCache[name] = builtin;
+      return builtin;
+    }
     var source = _syncRequest(url, null);
     var usedUrl = url;
     final alternate = _alternateUrl(url);
-    if (source.isEmpty && alternate != null) {
-      logs.add('主地址失败，改直连：$alternate');
+    if (_badModuleBody(source) && alternate != null) {
+      logs.add('主地址返回的不是脚本（${source.length} 字符），改直连：$alternate');
       source = _syncRequest(alternate, null);
       usedUrl = alternate;
     }
-    if (source.isEmpty) {
-      logs.add('模块下载为空：$name → $url');
+    if (source.isEmpty || _badModuleBody(source)) {
+      logs.add('模块下载失败：$name → $usedUrl（${source.length} 字符）'
+          '${source.length < 300 ? '：${source.replaceAll('\n', ' ')}' : ''}');
       return '';
-    }
-    if (source.length < 300) {
-      logs.add('模块内容过短（${source.length} 字符）：${source.replaceAll('\n', ' ')}');
     }
     logs.add('模块已加载：$name → $usedUrl（${source.length} 字符）');
     _moduleCache[name] = source;
     return source;
+  }
+
+  /// 代理返回的 HTML 错误页 / 502 之类，不能当成脚本缓存，否则后面每次都语法错。
+  static bool _badModuleBody(String source) {
+    final head = source.trimLeft();
+    if (head.isEmpty) return true;
+    if (head.startsWith('<')) return true;
+    if (head.length < 240 &&
+        (head.contains('Bad Gateway') ||
+            head.contains('404: Not Found') ||
+            head.contains('Not Found') ||
+            head.contains('Server Error'))) {
+      return true;
+    }
+    return false;
   }
 
   /// 代理前缀下载失败时，退回直连 GitHub 的地址。
