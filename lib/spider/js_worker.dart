@@ -155,6 +155,29 @@ void _entry(List<dynamic> args) {
             "+' 剧集串长度='+((one.vod_play_url||'').length);"
             "}catch(e){return 'ERR '+e.message;}})()")}');
       }
+
+      // ⑨ 手工复刻 drpy 的列表解析：同一条页面，用我们注入的 pdfa/pdfh 自己抓一遍，
+      //    用来区分"站点结构变了"和"我们的选择器实现有问题"。
+      log('⑨ 手工复刻列表解析（88看球列表页）…');
+      log('   页面长度=${spider.eval("(function(){try{"
+          "var h=globalThis.req('http://www.88kanqiu.bar/match/1/live');"
+          "globalThis.__dbgHtml=h;"
+          "return String(h==null?'null':h.length);"
+          "}catch(e){return 'ERR '+e.message;}})()")}');
+      log('   pdfa 命中=${spider.eval("(function(){try{"
+          "var h=globalThis.__dbgHtml;"
+          "if(!h) return '无页面';"
+          "var arr=globalThis.pdfa(h, '.list-group .group-game-item');"
+          "globalThis.__dbgArr=arr;"
+          "return arr.length;"
+          "}catch(e){return 'ERR '+e.message;}})()")}');
+      log('   首节点文本=${spider.eval("(function(){try{"
+          "var a=globalThis.__dbgArr||[];"
+          "if(!a.length) return '无节点';"
+          "var n=a[0];"
+          "return '节点长度='+String(n.length)+' ['"
+          "+globalThis.pdfh(n, '.d-none&&Text')+']';"
+          "}catch(e){return 'ERR '+e.message;}})()")}');
     }
 
     if (spider.requestedUrls.isNotEmpty) {
@@ -164,7 +187,7 @@ void _entry(List<dynamic> args) {
       }
     }
     if (spider.logs.isNotEmpty) {
-      final start = spider.logs.length > 20 ? spider.logs.length - 20 : 0;
+      final start = spider.logs.length > 30 ? spider.logs.length - 30 : 0;
       log('⑦ 脚本日志（尾部 ${spider.logs.length - start}/${spider.logs.length} 条）：');
       for (final line in spider.logs.skip(start)) {
         log('   · $line');
