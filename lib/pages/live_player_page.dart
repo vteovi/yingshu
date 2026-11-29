@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -49,6 +50,12 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   String? _error;
   bool _controlsVisible = true;
 
+  /// 每次打开算一个会话号：迟到的回调（探测完 / 定时器）对不上就直接丢弃。
+  int _session = 0;
+
+  /// 启动看门狗：地址被接受但没有真正出画面时，自动换下一条线路。
+  Timer? _watchdog;
+
   bool get _mobile =>
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
@@ -75,6 +82,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _watchdog?.cancel();
     for (final sub in _subs) {
       sub.cancel();
     }
@@ -93,6 +101,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   void _bindStreams() {
     _subs.add(_player.stream.playing.listen((value) {
       if (!mounted) return;
+      if (value) _watchdog?.cancel();
       setState(() => _playing = value);
     }));
     _subs.add(_player.stream.buffering.listen((value) {
@@ -106,7 +115,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     }));
   }
 
+  /// 打开当前频道的可用线路。
+  ///
+  /// 直播源里同一个频道往往挂了好几条地址，其中不少早就失效了（TVBox 的
+  /// live.txt / iptv.php 这种尤其明显）。与其让 libmpv 在死链上一直转圈，
+  /// 不如先用一次轻量 HTTP 请求探一遍，直接跳到有响应的那条。
   Future<void> _open() async {
+    final session = ++_session;
+    _watchdog?.cancel();
     final userAgent = context.read<AppState>().userAgent;
     final urls = _channel.urls;
     if (urls.isEmpty) {
@@ -116,27 +132,81 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       });
       return;
     }
-    final url = urls[_mirror % urls.length];
     setState(() {
       _loading = true;
       _error = null;
     });
+
+    String target = urls[_mirror % urls.length];
+    if (urls.length > 1) {
+      var found = false;
+      for (var step = 0; step < urls.length; step++) {
+        final candidate = (_mirror + step) % urls.length;
+        if (await _probe(urls[candidate], userAgent)) {
+          _mirror = candidate;
+          target = urls[candidate];
+          found = true;
+          break;
+        }
+      }
+      if (!mounted || session != _session) return;
+      if (!found) {
+        setState(() {
+          _loading = false;
+          _error = '这个频道的 ${urls.length} 条线路都没有响应（可能是地址已失效或只在特定网络可用）';
+        });
+        return;
+      }
+    }
+
     try {
       await _player.open(
-        Media(url, httpHeaders: userAgent.isEmpty ? null : {'User-Agent': userAgent}),
+        Media(target, httpHeaders: userAgent.isEmpty ? null : {'User-Agent': userAgent}),
         play: true,
       );
-      if (!mounted) return;
+      if (!mounted || session != _session) return;
       setState(() => _loading = false);
       _scheduleHide();
+      _startWatchdog(session);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || session != _session) return;
       _tryNextMirror('$error');
     }
   }
 
+  /// 试一遍地址是不是活的：能拿到 2xx/3xx 就算可用。
+  ///
+  /// m3u8 本身只有几百字节，GET 一次不会真的开始拉流，开销可以忽略。
+  Future<bool> _probe(String url, String userAgent) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      if (userAgent.isNotEmpty) request.headers.set('User-Agent', userAgent);
+      request.headers.set('Accept', '*/*');
+      final response = await request.close().timeout(const Duration(seconds: 6));
+      final code = response.statusCode;
+      await response.drain<void>();
+      return code >= 200 && code < 400;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 12 秒还没出画面就换线路：有些地址连接不断开，只是永远不吐数据。
+  void _startWatchdog(int session) {
+    _watchdog?.cancel();
+    _watchdog = Timer(const Duration(seconds: 12), () {
+      if (!mounted || session != _session) return;
+      if (_playing || _player.state.position > Duration.zero) return;
+      _tryNextMirror('启动超时');
+    });
+  }
+
   /// 一条线路挂了就换下一条；全部试完才显示失败。
   void _tryNextMirror(String reason) {
+    _watchdog?.cancel();
     final total = _channel.urls.length;
     if (_mirror + 1 < total) {
       _mirror++;

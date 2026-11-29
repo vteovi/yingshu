@@ -39,12 +39,16 @@ LiveBundle parseLiveContent(String raw) {
     } catch (_) {
       return const LiveBundle();
     }
-    return _fromJson(decoded);
+    return LiveBundle.merge(<LiveBundle>[_fromJson(decoded)]);
   }
 
-  if (text.startsWith('<')) return _fromXml(text);
-  if (_looksLikeM3u(text)) return _fromM3u(text);
-  return _fromGenreText(text);
+  if (text.startsWith('<')) {
+    return LiveBundle.merge(<LiveBundle>[_fromXml(text)]);
+  }
+  if (_looksLikeM3u(text)) {
+    return LiveBundle.merge(<LiveBundle>[_fromM3u(text)]);
+  }
+  return LiveBundle.merge(<LiveBundle>[_fromGenreText(text)]);
 }
 
 /// 解析不了时给一句能看懂的提示；能用时返回 null。
