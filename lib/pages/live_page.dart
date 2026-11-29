@@ -26,20 +26,30 @@ const String _favTabKey = '\u0000fav';
 class _LivePageState extends State<LivePage> {
   final TextEditingController _searchController = TextEditingController();
 
+  /// 当前分组筛选（'' = 不筛）。
+  String _group = '';
   String _keyword = '';
   bool _searching = false;
 
-  /// 当前选中的标签栏下标：0 = 全部，中间是各分组，最后一个固定是收藏。
+  /// 当前选中的标签：'' = 全部源合并，[_favTabKey] = 收藏，其余是直播源 id。
   /// PageView 负责左右滑动切换。
-  int _tab = 0;
+  String _tabKey = '';
   final PageController _tabController = PageController();
 
   @override
   void initState() {
     super.initState();
-    // 冷启动进直播页：有源但没频道缓存（或缓存过期）就后台刷新一次
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final app = context.read<AppState>();
+      // 之前选过单源就停在那个源上，PageView 也一起跳到对应页
+      if (app.liveSelectedSourceId.isNotEmpty) {
+        _tabKey = app.liveSelectedSourceId;
+      }
+      final index = _tabs(app).indexOf(_tabKey);
+      if (index > 0 && _tabController.hasClients) {
+        _tabController.jumpToPage(index);
+      }
+      // 冷启动进直播页：有源但没频道缓存（或缓存过期）就后台刷新一次
       if (app.liveSources.isEmpty || app.liveLoading) return;
       if (app.liveChannels.isEmpty) {
         app.refreshLiveChannels();
@@ -146,21 +156,23 @@ class _LivePageState extends State<LivePage> {
           ? _EmptyLive(onManage: () => _openSources(context))
           : Column(
               children: [
-                // 只要加过直播源就显示切换条，哪怕只有一个源，
-                // 用户也能在这里看到「当前在看哪个源」并进管理页加源。
-                // 空频道状态也要留着，否则切到一个没频道的源就退不回来了。
-                if (app.liveSources.isNotEmpty)
-                  _SourceStrip(
-                    app: app,
-                    onManage: () => _openSources(context),
-                  ),
-                // 顶部标签栏：全部 / 各分组 / 收藏，点标题切页，左右滑动内容区也能切
-                _TabStrip(
-                  tabs: _tabLabels,
-                  selected: _tabIndex,
+                // 顶部这一栏就是直播源标签：全部 / 收藏 / 各源 … / 源管理。
+                // 点哪个切哪页，内容区左右滑动也是切这一栏。
+                _SourceStrip(
+                  app: app,
+                  tabs: _tabs(app),
+                  selectedKey: _tabKey,
                   favoriteCount: app.liveFavorites.length,
-                  onSelect: (index) => _switchTab(index),
+                  onSelect: (key) => _selectTab(app, key),
+                  onManage: () => _openSources(context),
                 ),
+                // 分组条只在「全部 / 某个源」下出现，收藏页不筛分组
+                if (_tabKey != _favTabKey && _groupsOfCurrentTab(app).length > 1)
+                  _GroupStrip(
+                    groups: _groupsOfCurrentTab(app),
+                    selected: _group,
+                    onSelect: (value) => setState(() => _group = value),
+                  ),
                 if (app.liveError != null)
                   Container(
                     width: double.infinity,
@@ -176,7 +188,7 @@ class _LivePageState extends State<LivePage> {
                     ),
                   ),
                 Expanded(
-                  child: all.isEmpty
+                  child: all.isEmpty && _tabKey != _favTabKey
                       ? _WaitingLive(
                           loading: app.liveLoading,
                           progress: app.liveProgress,
@@ -188,11 +200,14 @@ class _LivePageState extends State<LivePage> {
                         )
                       : PageView(
                           controller: _tabController,
-                          onPageChanged: (index) =>
-                              setState(() => _tab = index),
+                          onPageChanged: (index) {
+                            final tabs = _tabs(app);
+                            if (index >= tabs.length) return;
+                            _onPageChanged(app, tabs[index]);
+                          },
                           children: [
-                            for (var i = 0; i < _tabLabels.length; i++)
-                              _buildTabPage(app, palette, all, i),
+                            for (final key in _tabs(app))
+                              _buildTabPage(app, palette, key),
                           ],
                         ),
                 ),
@@ -201,42 +216,45 @@ class _LivePageState extends State<LivePage> {
     );
   }
 
-  /// 标签栏内容：全部、各分组，最后一个固定是收藏。
-  List<String> get _tabLabels {
-    final app = context.watch<AppState>();
-    return <String>['', ...app.liveGroups, _favTabKey];
+  /// 源标签顺序：全部、收藏，然后各启用中的直播源。
+  List<String> _tabs(AppState app) => <String>[
+        '',
+        _favTabKey,
+        for (final source in app.liveSources)
+          if (source.enabled) source.id,
+      ];
+
+  int _indexOfTab(List<String> tabs) {
+    final index = tabs.indexOf(_tabKey);
+    return index < 0 ? 0 : index;
   }
 
-  int get _tabIndex {
-    final labels = _tabLabels;
-    if (_tab < labels.length) return _tab;
-    // 分组数量变了（换源 / 刷新）时，尽量停在收藏或全部，不要越界
-    return labels.length <= 1 ? 0 : labels.length - 1;
+  /// 当前标签下的分组（保留源里的原始顺序）。
+  List<String> _groupsOfCurrentTab(AppState app) {
+    if (_tabKey == _favTabKey) return const <String>[];
+    final channels = app.liveChannelsFor(_tabKey);
+    final groups = <String>[];
+    for (final channel in channels) {
+      if (channel.group.isEmpty || groups.contains(channel.group)) continue;
+      groups.add(channel.group);
+    }
+    return groups;
   }
 
-  Widget _buildTabPage(
-    AppState app,
-    AppPalette palette,
-    List<LiveChannel> all,
-    int index,
-  ) {
-    final labels = _tabLabels;
-    if (index >= labels.length) return const SizedBox.shrink();
-    final tab = labels[index];
-    final visible = all.where((channel) {
-      if (tab == _favTabKey) return app.isLiveFavorite(channel);
-      if (tab.isNotEmpty && channel.group != tab) return false;
+  Widget _buildTabPage(AppState app, AppPalette palette, String key) {
+    if (key == _favTabKey) return _buildFavoriteTab(app, palette);
+
+    final group = _groupsOfCurrentTab(app).contains(_group) ? _group : '';
+    final visible = app.liveChannelsFor(key).where((channel) {
+      if (group.isNotEmpty && channel.group != group) return false;
       if (_keyword.isEmpty) return true;
       return channel.name.toLowerCase().contains(_keyword.toLowerCase());
     }).toList(growable: false);
 
-    if (tab == _favTabKey) {
-      return _buildFavoriteTab(app, palette, visible);
-    }
     if (visible.isEmpty) {
       return Center(
         child: Text(
-          _keyword.isEmpty ? '这个分组暂时没有频道' : '没有匹配的频道',
+          _keyword.isEmpty ? '这个源暂时没有频道' : '没有匹配的频道',
           style: TextStyle(color: palette.textFaint),
         ),
       );
@@ -249,11 +267,11 @@ class _LivePageState extends State<LivePage> {
     );
   }
 
-  Widget _buildFavoriteTab(
-    AppState app,
-    AppPalette palette,
-    List<LiveChannel> favorites,
-  ) {
+  Widget _buildFavoriteTab(AppState app, AppPalette palette) {
+    final favorites = app.liveFavorites.where((channel) {
+      if (_keyword.isEmpty) return true;
+      return channel.name.toLowerCase().contains(_keyword.toLowerCase());
+    }).toList(growable: false);
     if (favorites.isEmpty) {
       return Center(
         child: Padding(
@@ -284,22 +302,44 @@ class _LivePageState extends State<LivePage> {
   }
 
   String get _tabLabelTitle {
-    final labels = _tabLabels;
-    if (labels.isEmpty) return '电视直播';
-    final index = _tabIndex;
-    final tab = labels[index];
-    if (tab == _favTabKey) return '收藏';
-    return tab.isEmpty ? '电视直播' : tab;
+    final app = context.watch<AppState>();
+    final tabs = _tabs(app);
+    final index = _indexOfTab(tabs);
+    final key = tabs.isEmpty ? '' : tabs[index];
+    if (key == _favTabKey) return '收藏';
+    if (key.isEmpty) return '电视直播';
+    return app.liveSources
+            .where((source) => source.id == key)
+            .map((source) => source.name)
+            .firstOrNull ??
+        '电视直播';
   }
 
-  void _switchTab(int index) {
-    if (index == _tabIndex) return;
-    setState(() => _tab = index);
-    _tabController.animateToPage(
-      index,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-    );
+  /// 点标签 / 滑到某一页后的统一处理：切源 + 重置分组筛选。
+  void _selectTab(AppState app, String key) {
+    if (key == _tabKey) return;
+    setState(() {
+      _tabKey = key;
+      _group = '';
+    });
+    if (key != _favTabKey) app.selectLiveSource(key);
+    final index = _tabs(app).indexOf(key);
+    if (index >= 0 && _tabController.hasClients) {
+      _tabController.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _onPageChanged(AppState app, String key) {
+    if (key == _tabKey) return;
+    setState(() {
+      _tabKey = key;
+      _group = '';
+    });
+    if (key != _favTabKey) app.selectLiveSource(key);
   }
 
   void _togglePlayMode(AppState app) {
@@ -421,42 +461,95 @@ class _LivePageState extends State<LivePage> {
   }
 }
 
-/// 多个直播源时的源切换条：第一个是「全部」。
-class _SourceStrip extends StatelessWidget {
-  const _SourceStrip({required this.app, required this.onManage});
+/// 顶部这一栏 = 直播源标签栏：全部、收藏、各直播源…，末尾是「源管理」。
+/// 点哪个切哪页；内容区左右滑动切页时，它会把当前标签滚到中间。
+class _SourceStrip extends StatefulWidget {
+  const _SourceStrip({
+    required this.app,
+    required this.tabs,
+    required this.selectedKey,
+    required this.favoriteCount,
+    required this.onSelect,
+    required this.onManage,
+  });
 
   final AppState app;
+  final List<String> tabs;
+  final String selectedKey;
+  final int favoriteCount;
+  final ValueChanged<String> onSelect;
   final VoidCallback onManage;
+
+  @override
+  State<_SourceStrip> createState() => _SourceStripState();
+}
+
+class _SourceStripState extends State<_SourceStrip> {
+  final ScrollController _controller = ScrollController();
+  final Map<String, GlobalKey> _keys = <String, GlobalKey>{};
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SourceStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedKey != widget.selectedKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+    }
+  }
+
+  void _reveal() {
+    final target = _keys[widget.selectedKey]?.currentContext;
+    if (target == null || !target.mounted) return;
+    Scrollable.ensureVisible(
+      target,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  String _label(String key) {
+    if (key.isEmpty) return '全部';
+    if (key == _favTabKey) {
+      return widget.favoriteCount > 0 ? '收藏 ${widget.favoriteCount}' : '收藏';
+    }
+    final name = widget.app.liveSources
+        .where((source) => source.id == key)
+        .map((source) => source.name)
+        .firstOrNull;
+    final count = widget.app.liveChannelCountOf(key);
+    return '${name ?? '直播源'}·$count';
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final sources = app.liveSources.where((source) => source.enabled).toList();
     return SizedBox(
-      height: 40,
+      height: 42,
       child: ListView(
+        controller: _controller,
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         children: [
-          for (final entry in <MapEntry<String, String>>[
-            const MapEntry<String, String>('', '全部'),
-            for (final source in sources)
-              MapEntry<String, String>(source.id, source.name),
-          ])
+          for (final key in widget.tabs)
             Padding(
+              key: _keys.putIfAbsent(key, () => GlobalKey()),
               padding: const EdgeInsets.only(right: 8),
               child: _Pill(
-                label: entry.key.isEmpty
-                    ? '全部'
-                    : '${entry.value}·${app.liveChannelCountOf(entry.key)}',
-                selected: app.liveSelectedSourceId == entry.key,
-                onTap: () => app.selectLiveSource(entry.key),
+                label: _label(key),
+                selected: widget.selectedKey == key,
+                onTap: () => widget.onSelect(key),
                 fontSize: 11.5,
               ),
             ),
-          // 末尾常驻「管理」入口，避免用户以为这里只能看不能换
+          // 末尾常驻「源管理」入口，避免用户以为这里只能看不能换
           GestureDetector(
-            onTap: onManage,
+            onTap: widget.onManage,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
@@ -469,7 +562,8 @@ class _SourceStrip extends StatelessWidget {
                   const SizedBox(width: 4),
                   Text(
                     '源管理',
-                    style: TextStyle(fontSize: 11.5, color: palette.textSecondary),
+                    style:
+                        TextStyle(fontSize: 11.5, color: palette.textSecondary),
                   ),
                 ],
               ),
@@ -481,89 +575,46 @@ class _SourceStrip extends StatelessWidget {
   }
 }
 
-/// 顶部标签栏：全部、各分组，最后一个固定是收藏。
-/// 横向滚动；点哪个就切哪页，内容区左右滑动时它会自动把当前标签滚到中间。
-class _TabStrip extends StatefulWidget {
-  const _TabStrip({
-    required this.tabs,
+/// 分组切换条（只在「全部 / 单个源」下出现，收藏页不显示）。
+class _GroupStrip extends StatelessWidget {
+  const _GroupStrip({
+    required this.groups,
     required this.selected,
-    required this.favoriteCount,
     required this.onSelect,
   });
 
-  final List<String> tabs;
-  final int selected;
-  final int favoriteCount;
-  final ValueChanged<int> onSelect;
-
-  @override
-  State<_TabStrip> createState() => _TabStripState();
-}
-
-class _TabStripState extends State<_TabStrip> {
-  final ScrollController _controller = ScrollController();
-  final Map<int, GlobalKey> _keys = <int, GlobalKey>{};
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant _TabStrip oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.selected != widget.selected) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
-    }
-  }
-
-  void _reveal() {
-    final key = _keys[widget.selected];
-    final target = key?.currentContext;
-    if (target == null || !target.mounted) return;
-    Scrollable.ensureVisible(
-      target,
-      alignment: 0.5,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-    );
-  }
-
-  String _label(String tab) {
-    if (tab.isEmpty) return '全部';
-    if (tab == _favTabKey) {
-      return widget.favoriteCount > 0 ? '收藏 ${widget.favoriteCount}' : '收藏';
-    }
-    return tab;
-  }
+  final List<String> groups;
+  final String selected;
+  final ValueChanged<String> onSelect;
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
-    return Container(
-      height: 44,
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: palette.border, width: 0.6)),
-      ),
-      child: ListView.builder(
-        controller: _controller,
+    return SizedBox(
+      height: 38,
+      child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        itemCount: widget.tabs.length,
-        itemBuilder: (context, index) {
-          final key = _keys.putIfAbsent(index, () => GlobalKey());
-          final tab = widget.tabs[index];
-          return Padding(
-            key: key,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        children: [
+          Padding(
             padding: const EdgeInsets.only(right: 8),
             child: _Pill(
-              label: _label(tab),
-              selected: widget.selected == index,
-              onTap: () => widget.onSelect(index),
+              label: '全部',
+              selected: selected.isEmpty,
+              onTap: () => onSelect(''),
+              fontSize: 11.5,
             ),
-          );
-        },
+          ),
+          for (final group in groups)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _Pill(
+                label: group,
+                selected: selected == group,
+                onTap: () => onSelect(group),
+                fontSize: 11.5,
+              ),
+            ),
+        ],
       ),
     );
   }

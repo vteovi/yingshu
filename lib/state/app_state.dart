@@ -283,6 +283,21 @@ class AppState extends ChangeNotifier {
       .where((channel) => channel.name.isNotEmpty)
       .toList(growable: false);
 
+  /// 指定源（'' = 全部启用源合并）的频道列表，给直播页左右滑动分页用，
+  /// 不会改动当前选中源。
+  List<LiveChannel> liveChannelsFor(String sourceId) {
+    final bundle = sourceId.isEmpty
+        ? LiveBundle.merge(<LiveBundle>[
+            for (final source in _liveSources)
+              if (source.enabled)
+                _liveChannelCache[source.id] ?? const LiveBundle(),
+          ])
+        : (_liveChannelCache[sourceId] ?? const LiveBundle());
+    return bundle.channels
+        .where((channel) => channel.name.isNotEmpty)
+        .toList(growable: false);
+  }
+
   List<String> get liveGroups => activeLiveBundle.groupNames;
 
   /// 收藏的直播频道（独立于当前源：换了源也还留着，方便固定看几个台）。

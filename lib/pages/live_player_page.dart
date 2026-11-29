@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
 
+import '../core/pip.dart';
 import '../core/screen_wake.dart';
 import '../models/live_channel.dart';
 import '../state/app_state.dart';
@@ -87,6 +88,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   bool _forceLandscape = false;
   bool _immersiveApplied = false;
 
+  /// 画中画：支持的设备上给一个按钮，进小窗后自动收起控件。
+  bool _pipSupported = false;
+  bool _inPip = false;
+
   LiveChannel get _channel => widget.channels[_index];
 
   @override
@@ -110,6 +115,50 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _open();
     _scheduleHide();
     _loadAvLevels();
+    _setupPip();
+  }
+
+  /// 画中画：和点播播放页共用同一套原生通道。
+  Future<void> _setupPip() async {
+    Pip.listen((inPip) {
+      if (!mounted) return;
+      setState(() {
+        _inPip = inPip;
+        if (inPip) _controlsVisible = false;
+      });
+      if (inPip) _hideTimer?.cancel();
+    });
+    final supported = await Pip.isSupported();
+    if (!mounted) return;
+    setState(() => _pipSupported = supported);
+  }
+
+  Future<void> _enterPip() async {
+    if (!_pipSupported) return;
+    final ok = await Pip.enter(aspectRatio: 16 / 9);
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(
+          content: Text('这台设备不支持画中画，或系统里给影枢关闭了小窗权限'),
+          duration: Duration(seconds: 3),
+        ));
+    }
+  }
+
+  void _toggleFavorite() {
+    final app = context.read<AppState>();
+    final wasFavorite = app.isLiveFavorite(_channel);
+    app.toggleLiveFavorite(_channel);
+    setState(() {}); // 按钮图标要立刻变成实心星
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        content: Text(
+            wasFavorite ? '已取消收藏：${_channel.name}' : '已收藏：${_channel.name}'),
+        duration: const Duration(seconds: 2),
+      ));
   }
 
   /// 读一次当前的亮度和音量，滑动时从这里往上加减。
@@ -182,6 +231,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     }
     _player.dispose();
     ScreenWake.release();
+    Pip.clearListener();
     if (_immersiveApplied) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -486,10 +536,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 ),
               ),
             AnimatedOpacity(
-              opacity: _controlsVisible ? 1 : 0,
+              opacity: _controlsVisible && !_inPip ? 1 : 0,
               duration: const Duration(milliseconds: 200),
               child: IgnorePointer(
-                ignoring: !_controlsVisible,
+                ignoring: !_controlsVisible || _inPip,
                 child: Column(
                   children: [
                     _topBar(total),
@@ -616,6 +666,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   }
 
   Widget _bottomBar() {
+    final favorite = context.watch<AppState>().isLiveFavorite(_channel);
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -639,6 +690,18 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
             onTap: _showChannelSheet,
             emphasized: true,
           ),
+          _BarButton(
+            icon: favorite ? Icons.star_rounded : Icons.star_border_rounded,
+            label: favorite ? '已收藏' : '收藏',
+            onTap: _toggleFavorite,
+            emphasized: favorite,
+          ),
+          if (_pipSupported)
+            _BarButton(
+              icon: Icons.picture_in_picture_alt_outlined,
+              label: '画中画',
+              onTap: _enterPip,
+            ),
           _BarButton(
             icon: Icons.refresh,
             label: '重播',
