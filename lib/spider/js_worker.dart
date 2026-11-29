@@ -14,7 +14,6 @@ class JsSelfTestRunner {
   final int proxyPort;
   final String drpyUrl;
 
-  Isolate? _isolate;
   ReceivePort? _receive;
 
   bool _running = false;
@@ -34,7 +33,7 @@ class JsSelfTestRunner {
       }
     });
     try {
-      _isolate = await Isolate.spawn(
+      await Isolate.spawn(
         _entry,
         <dynamic>[receive.sendPort, proxyPort, drpyUrl],
         debugName: 'js-spider',
@@ -42,16 +41,15 @@ class JsSelfTestRunner {
       await done.future;
     } finally {
       _running = false;
-      _isolate?.kill(priority: Isolate.immediate);
-      _isolate = null;
+      // 不 kill isolate：由 isolate 内部 Isolate.exit() 自行退出，
+      // 强杀会打断原生回调，直接导致 SIGSEGV。
       receive.close();
       _receive = null;
     }
   }
 
   void dispose() {
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
+    // 同上，避免从外部强杀正在跑 QuickJS 的 isolate。
     _receive?.close();
     _receive = null;
   }
@@ -139,9 +137,12 @@ void _entry(List<dynamic> args) {
   } catch (error) {
     log('✗ 自检中断：$error');
   } finally {
-    spider?.dispose();
+    // 不要在这里 dispose QuickJS 运行时：flutter_js 的 JS→Dart 回调是原生
+    // 函数指针（FfiCallbackMetadata::TrampolinePage），一旦在运行时销毁/isolate
+    // 被杀的过程中触发就会 SIGSEGV。直接让 isolate 自己平静退出最安全。
     stopwatch.stop();
     log('完成，用时 ${stopwatch.elapsedMilliseconds}ms');
     port.send(<String, bool>{'done': true});
+    Isolate.exit();
   }
 }

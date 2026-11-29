@@ -21,7 +21,9 @@ class JsSpider {
   }) {
     _runtime = QuickJsRuntime2(
       moduleHandler: _moduleSource,
-      timeout: 40000,
+      // 不设 timeout：flutter_js 的 timeout 靠从 Dart 侧中断 QuickJS，
+      // 加载大模块（cheerio 345KB）时被打断会把原生运行时留在半死状态，
+      // 之后一旦再回调到 Dart 就是 SIGSEGV。
     );
     _installHostFunctions();
   }
