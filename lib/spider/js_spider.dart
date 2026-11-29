@@ -265,6 +265,26 @@ class JsSpider {
   if (!globalThis.print) globalThis.print = globalThis.log;
   if (!globalThis.request) globalThis.request = globalThis.req;
 
+  if (!globalThis.local) {
+    globalThis.local = {
+      get: function (k, d) {
+        var v = globalThis.__localGet ? globalThis.__localGet(String(k)) : null;
+        if (v === null || v === undefined || v === '') return d === undefined ? '' : d;
+        return v;
+      },
+      set: function (k, v) {
+        if (globalThis.__localSet) globalThis.__localSet(String(k), String(v));
+      },
+      delete: function (k) {
+        if (globalThis.__localDel) globalThis.__localDel(String(k));
+      },
+      clear: function () {
+        if (globalThis.__localClear) globalThis.__localClear();
+      }
+    };
+  }
+  if (!globalThis.toast) globalThis.toast = globalThis.log;
+
   var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   function utf8Bytes(str) {
     var out = [], i = 0, c, c2;
@@ -393,8 +413,36 @@ class JsSpider {
         (dynamic base, [dynamic path, dynamic extra]) =>
             _joinUrl('$base', '$path'),
       ]);
+      setter.invoke(<dynamic>[
+        '__localGet',
+        (dynamic key, [dynamic extra]) => _storage['$key'],
+      ]);
+      setter.invoke(<dynamic>[
+        '__localSet',
+        (dynamic key, [dynamic value, dynamic extra]) {
+          _storage['$key'] = '$value';
+          return null;
+        },
+      ]);
+      setter.invoke(<dynamic>[
+        '__localDel',
+        (dynamic key, [dynamic extra]) {
+          _storage.remove('$key');
+          return null;
+        },
+      ]);
+      setter.invoke(<dynamic>[
+        '__localClear',
+        ([dynamic extra]) {
+          _storage.clear();
+          return null;
+        },
+      ]);
     }
   }
+
+  /// `local.set/get` 的落地存储（drpy 用来缓存 cookie、分类等）。
+  final Map<String, String> _storage = <String, String>{};
 
   /// 阻塞式请求：把目标 URL 交给本地代理，代理用 HttpClient 去拉。
   String _syncRequest(String url, dynamic options) {
