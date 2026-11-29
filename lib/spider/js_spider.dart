@@ -296,7 +296,14 @@ class JsSpider {
     globalThis.console = { log: logger, info: logger, warn: logger, error: logger, debug: logger };
   }
   if (!globalThis.print) globalThis.print = globalThis.log;
-  if (!globalThis.request) globalThis.request = globalThis.req;
+  // drpy 的 request() 约定是「直接返回正文」，和带 content 的 req 分开
+  if (!globalThis.request) {
+    globalThis.request = function (url, options) {
+      var r = globalThis.req ? globalThis.req(url, options) : '';
+      if (r && typeof r === 'object') return r.content == null ? '' : String(r.content);
+      return r == null ? '' : String(r);
+    };
+  }
 
   if (!globalThis.local) {
     globalThis.local = {
@@ -430,7 +437,7 @@ class JsSpider {
     final setter = _runtime.evaluate('(k, v) => { this[k] = v; }').rawResult;
     if (setter is JSInvokable) {
       setter.invoke(<dynamic>[
-        'req',
+        '__reqRaw',
         (dynamic url, [dynamic options, dynamic extra]) =>
             _syncRequest('$url', options),
       ]);
@@ -472,6 +479,23 @@ class JsSpider {
         },
       ]);
     }
+    // drpy 里 `let l = req(url, t); let o = l.content || "";`
+    // 它要的是「带 content/headers/code 的对象」，不是裸字符串。
+    _runtime.evaluate(
+      "(function(){\n"
+      "var raw = globalThis.__reqRaw;\n"
+      "if (typeof raw !== 'function') return 'no-req';\n"
+      "globalThis.req = function(url, options){\n"
+      "  var body = raw(url, options);\n"
+      "  body = (body === null || body === undefined) ? '' : String(body);\n"
+      "  return { code: 200, status: 200, statusCode: 200,\n"
+      "           headers: { 'content-type': 'text/html; charset=utf-8' },\n"
+      "           content: body, body: body };\n"
+      "};\n"
+      "return 'req-wrapped';\n"
+      "})()",
+      name: '<req>',
+    );
   }
 
   /// `local.set/get` 的落地存储（drpy 用来缓存 cookie、分类等）。

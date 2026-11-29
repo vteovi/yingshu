@@ -86,13 +86,15 @@ void _entry(List<dynamic> args) {
 
     log('③ 同步 req 测试（饭太硬 /tv，预期 18000 字节左右的图片）…');
     final length =
-        spider.eval("String(req('http://www.xn--sss604efuw.cc/tv').length)");
+        spider.eval("String((req('http://www.xn--sss604efuw.cc/tv')||{}).content.length)");
     log('   req 返回长度：$length');
-    log('   前 40 字符：${spider.eval(r"JSON.stringify(req('http://www.xn--sss604efuw.cc/tv').slice(0,40))")}');
+    log('   前 40 字符：${spider.eval(r"JSON.stringify((req('http://www.xn--sss604efuw.cc/tv')||{}).content.slice(0,40))")}');
 
     log('④ 准备 drpy2.min.js…');
     final builtin = modules['drpy2.min.js'] ?? '';
-    final script = builtin.isNotEmpty ? builtin : spider.eval("req('$drpyUrl')");
+    final script = builtin.isNotEmpty
+        ? builtin
+        : spider.eval("String((req('$drpyUrl')||{}).content||'')");
     log('   ${builtin.isNotEmpty ? '用内置脚本' : '从网络下载'}，长度：${script.length}');
     if (script.isEmpty || script.startsWith('ERROR:') || script.length < 1000) {
       log('✗ 脚本没拿到，后面的检查跳过');
@@ -160,7 +162,8 @@ void _entry(List<dynamic> args) {
       //    用来区分"站点结构变了"和"我们的选择器实现有问题"。
       log('⑨ 手工复刻列表解析（88看球列表页）…');
       log('   页面长度=${spider.eval("(function(){try{"
-          "var h=globalThis.req('http://www.88kanqiu.bar/match/1/live');"
+          "var r=globalThis.req('http://www.88kanqiu.bar/match/1/live');"
+          "var h=(r&&typeof r==='object')?r.content:String(r||'');"
           "globalThis.__dbgHtml=h;"
           "return String(h==null?'null':h.length);"
           "}catch(e){return 'ERR '+e.message;}})()")}');
