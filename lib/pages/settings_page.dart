@@ -9,6 +9,7 @@ import '../core/file_export.dart';
 import '../state/app_state.dart';
 import 'lan_sync_page.dart';
 import 'sources_page.dart';
+import 'spider_debug_page.dart';
 import '../theme/app_palette.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -440,6 +441,27 @@ class SettingsPage extends StatelessWidget {
                     ? null
                     : () => _confirm(
                         context, '清空收藏', '确定删除全部收藏吗？', app.clearFavorites),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _SectionTitle('实验室'),
+          _Card(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.bug_report_outlined),
+                title: const Text('JS 爬虫自检'),
+                subtitle: Text(
+                  '实验功能：验证 type:3 / drpy 站点能否在手机上解析',
+                  style: TextStyle(
+                      fontSize: 11.5, color: context.palette.textFaint),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SpiderDebugPage(),
+                  ),
+                ),
               ),
             ],
           ),
