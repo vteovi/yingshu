@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.40.0+4000`
+- 版本：`0.40.1+4001`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -140,6 +140,7 @@ tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 - 配置里的 `//` 注释和尾逗号会先宽容化再 `jsonDecode`，不会因为一处注释整份失败
 - 只支持苹果CMS采集接口；配置里 `type:3` / `csp_*` / drpy 这类需要 JS 引擎的站点会跳过，并在提示里写明「N 个站点需要 JS 解析」
 - 设置 → 实验室里有「JS 爬虫自检」（实验页）：用 flutter_js（安卓跑 QuickJS）加载 drpy2.min.js，并验证宿主注入的同步 `req()` 能否真正取到网页，先确认可行性再谈接入
+- `third_party/flutter_js` 是 flutter_js 的本地副本：原版安卓模块 Java 编译目标 11、Kotlin 目标 1.8，Gradle 9 会报「Inconsistent JVM Target Compatibility」，副本里已统一到 11（`pubspec.yaml` 用 `dependency_overrides` 指过去）
 - 直播用 media_kit（libmpv）内核，手机端进直播页自动横屏 + 沉浸式 + 常亮，点画面显隐控件
 
 **收藏 / 历史 / 设置**
