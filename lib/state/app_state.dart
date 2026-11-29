@@ -581,8 +581,13 @@ class AppState extends ChangeNotifier {
   int _lastLiveImportCount = 0;
   int get lastLiveImportCount => _lastLiveImportCount;
 
+  /// 上一次导入里「需要 spider/JS 引擎」的站点数量，提示里要如实说清楚。
+  int _lastSpiderCount = 0;
+  int get lastSpiderCount => _lastSpiderCount;
+
   Future<int> importFromUrl(String url) async {
     final bundle = await _fetcher.fetchBundle(url);
+    _lastSpiderCount = bundle.spiderSites;
     final added = await importSources(bundle.sources);
     _lastLiveImportCount = await importLiveSources(bundle.liveSources);
     return added;
@@ -591,6 +596,7 @@ class AppState extends ChangeNotifier {
   /// 导入粘贴内容 / 本地配置文件内容（支持 TVBox 配置与自有格式）。
   Future<int> importFromText(String text) async {
     final bundle = parseSourceBundle(text);
+    _lastSpiderCount = bundle.spiderSites;
     final added = await importSources(bundle.sources);
     _lastLiveImportCount = await importLiveSources(bundle.liveSources);
     return added;

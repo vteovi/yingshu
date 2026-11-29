@@ -352,12 +352,19 @@ class SourcesPage extends StatelessWidget {
       final added = await app.importFromUrl(url);
       if (!context.mounted) return;
       final liveAdded = app.lastLiveImportCount;
-      _snack(
-          context,
-          (added == 0
-                  ? '订阅内容中的源都已存在，原有 ${app.sources.length} 个源保留'
-                  : '订阅导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留') +
-              (liveAdded > 0 ? '；另识别 $liveAdded 个直播源' : ''));
+      final spiders = app.lastSpiderCount;
+      String message;
+      if (added == 0 && spiders > 0) {
+        message = liveAdded > 0
+            ? '这个配置的视频站点都是 JS 解析类型（$spiders 个），影枢跑不了；已识别 $liveAdded 个直播源，可在直播页使用'
+            : '这个配置的 $spiders 个站点都是 JS 解析类型（spider），影枢目前只支持苹果CMS采集接口，导不了';
+      } else if (added == 0) {
+        message = '订阅内容中的源都已存在，原有 ${app.sources.length} 个源保留';
+      } else {
+        message = '订阅导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留';
+      }
+      if (added > 0 && liveAdded > 0) message += '；另识别 $liveAdded 个直播源';
+      _snack(context, message);
     } catch (error) {
       if (!context.mounted) return;
       _snack(context, '订阅导入失败：$error');

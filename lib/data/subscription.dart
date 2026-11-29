@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 import '../core/constants.dart';
+import '../core/disguised_config.dart';
 import '../core/idn.dart';
 import '../models/cms_source.dart';
 import '../models/live_channel.dart';
@@ -92,6 +95,12 @@ class SubscriptionFetcher {
     }
 
     if (bundle.isEmpty) {
+      if (bundle.spiderSites > 0) {
+        throw Exception(
+          '配置里 ${bundle.spiderSites} 个站点都是 spider/JS 解析类型（type:3、csp_*、drpy），'
+          '影枢只支持苹果CMS采集接口，这类站点需要 TVBox 的 JS 引擎才能用',
+        );
+      }
       final hint = describeUnsupportedBody(body);
       throw Exception(hint ?? '未从订阅内容中解析到接口地址');
     }
@@ -113,6 +122,7 @@ class SubscriptionFetcher {
       sources: sources,
       subscriptionUrls: bundle.subscriptionUrls,
       liveSources: _dedupeLiveSources(liveSources),
+      spiderSites: bundle.spiderSites,
     );
   }
 
@@ -193,17 +203,22 @@ class SubscriptionFetcher {
 
     for (final ua in userAgents) {
       try {
-        final response = await _dio.get<String>(
+        final response = await _dio.get<List<int>>(
           target,
           options: Options(
-            responseType: ResponseType.plain,
+            responseType: ResponseType.bytes,
             headers: {
               'User-Agent': ua,
               'Accept': _configAccept,
             },
           ),
         );
-        final body = response.data ?? '';
+        final bytes = response.data ?? const <int>[];
+        if (bytes.isEmpty) continue;
+        // 图片伪装配置：以二进制下发，配置本体藏在文件尾部的 base64 里
+        final disguised = unpackDisguisedConfig(bytes);
+        if (disguised != null) return disguised;
+        final body = utf8.decode(bytes, allowMalformed: true);
         if (body.trim().isEmpty) continue;
         // 拿到的是真配置（JSON / 加密十六进制 / 非网页长文本）就用它
         if (_looksLikeConfigPayload(body)) return body;
@@ -221,6 +236,8 @@ class SubscriptionFetcher {
   static bool _looksLikeConfigPayload(String text) {
     final t = text.trim();
     if (t.isEmpty) return false;
+    // 图片 / 二进制解出来会带一堆替换字符，别当成配置
+    if (t.contains('\uFFFD')) return false;
     if (t.startsWith('{') || t.startsWith('[')) return true;
     if (t.startsWith('2423') || t.startsWith(r'$#')) return true;
     if (t.length > 200 && !_looksLikeHtml(t) && !t.startsWith('<')) return true;
@@ -262,7 +279,7 @@ class SubscriptionFetcher {
     }
 
     final attrRe = RegExp(
-      r'''(?:href|src|data-url|data-src)\s*=\s*["']([^"']+)["']''',
+      r'''(?:href|src|data-url|data-src|data-clipboard-text)\s*=\s*["']([^"']+)["']''',
       caseSensitive: false,
     );
     final hintRe = RegExp(

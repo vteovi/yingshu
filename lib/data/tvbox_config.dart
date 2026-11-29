@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../core/json_relaxed.dart';
 import '../core/tvbox_crypto.dart';
 import '../models/cms_source.dart';
 import '../models/live_channel.dart';
@@ -10,6 +11,7 @@ class SourceBundle {
     this.sources = const <CmsSource>[],
     this.subscriptionUrls = const <String>[],
     this.liveSources = const <LiveSource>[],
+    this.spiderSites = 0,
   });
 
   final List<CmsSource> sources;
@@ -19,6 +21,10 @@ class SourceBundle {
 
   /// TVBox 配置里 `lives` / `live` 声明的直播源（指向 live.txt / 直播 json）。
   final List<LiveSource> liveSources;
+
+  /// 被识别到但跑不了的 spider 站点数量（`type:3`、`csp_*`、drpy js）。
+  /// 影枢没有 JS 解析引擎，这些站点只能提示用户，不能当接口用。
+  final int spiderSites;
 
   bool get isEmpty =>
       sources.isEmpty && subscriptionUrls.isEmpty && liveSources.isEmpty;
@@ -47,7 +53,12 @@ SourceBundle parseSourceBundle(String text) {
   try {
     decoded = jsonDecode(trimmed);
   } catch (_) {
-    return SourceBundle(sources: _parsePlainText(trimmed));
+    // 真实配置里常见 `//` 注释与尾逗号，宽容化一次再试
+    try {
+      decoded = jsonDecode(relaxJson(trimmed));
+    } catch (_) {
+      return SourceBundle(sources: _parsePlainText(trimmed));
+    }
   }
 
   if (decoded is List) {
@@ -57,6 +68,7 @@ SourceBundle parseSourceBundle(String text) {
 
   final sources = <CmsSource>[];
   final urls = <String>[];
+  var spiders = 0;
 
   void collectUrls(String key) {
     final value = decoded[key];
@@ -78,6 +90,7 @@ SourceBundle parseSourceBundle(String text) {
   for (final key in const ['sites', 'list', 'data', 'sources']) {
     final value = decoded[key];
     if (value is! List) continue;
+    spiders += _countSpiderSites(value);
     sources.addAll(_parseJsonList(value));
   }
 
@@ -91,7 +104,25 @@ SourceBundle parseSourceBundle(String text) {
     sources: _dedupe(sources),
     subscriptionUrls: urls.toSet().toList(growable: false),
     liveSources: _collectLiveSources(decoded),
+    spiderSites: spiders,
   );
+}
+
+/// 统计「必须靠 JS/spider 引擎解析」的站点：`type:3`、`csp_*`、`*.js`。
+int _countSpiderSites(List<dynamic> sites) {
+  var count = 0;
+  for (final item in sites) {
+    if (item is! Map) continue;
+    final type = item['type'];
+    final api = (item['api'] ?? '').toString().toLowerCase();
+    if ((type is int && type == 3) ||
+        api.contains('csp_') ||
+        api.endsWith('.js') ||
+        api.contains('drpy')) {
+      count++;
+    }
+  }
+  return count;
 }
 
 /// 从 TVBox 配置顶层的 `lives` / `live` / `liveUrl` 里挑出直播源。
