@@ -125,7 +125,12 @@ class JsSpider {
   /// 把模块的导出挂到 globalThis（drpy 的 init/home 都在模块作用域里，
   /// 普通 eval 看不到）。
   String exposeModule(String name, {String globalName = '__drpy'}) {
-    final code = "import * as m from '$name'; globalThis.$globalName = m; 'ok';";
+    final code = "import * as m from '$name';\n"
+        "var d = (m && m.default) ? m.default : m;\n"
+        "globalThis.$globalName = d;\n"
+        "['init','home','homeVod','category','detail','play','search','proxy','sniffer','isVideo']"
+        ".forEach(function (k) { if (d && typeof d[k] === 'function') globalThis[k] = d[k]; });\n"
+        "typeof (d && d.init);";
     final result =
         _runtime.evaluate(code, name: '<import>', evalFlags: JSEvalFlag.MODULE);
     if (result.isError) {
@@ -133,7 +138,7 @@ class JsSpider {
       logs.add(message);
       return message;
     }
-    return '模块导出已挂到 globalThis.$globalName';
+    return '模块导出已挂到 globalThis.$globalName（init=${result.stringResult}）';
   }
 
   /// 以 ES 模块方式加载脚本（drpy2.min.js 全是 import，普通 eval 会语法错误）。
@@ -246,6 +251,122 @@ class JsSpider {
       return message;
     }
     final message = '选择器注入：${result.stringResult}';
+    logs.add(message);
+    return message;
+  }
+
+  /// drpy 还按 TVBox 的习惯依赖 `console`、`print`、`request`、`base64*`、`md5`。
+  static const String _shimBootstrap = r'''
+(function () {
+  var logger = globalThis.log || function () {};
+  if (!globalThis.console) {
+    globalThis.console = { log: logger, info: logger, warn: logger, error: logger, debug: logger };
+  }
+  if (!globalThis.print) globalThis.print = globalThis.log;
+  if (!globalThis.request) globalThis.request = globalThis.req;
+
+  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function utf8Bytes(str) {
+    var out = [], i = 0, c, c2;
+    str = String(str == null ? '' : str);
+    while (i < str.length) {
+      c = str.charCodeAt(i++);
+      if (c < 128) out.push(c);
+      else if (c < 2048) { out.push(192 | (c >> 6), 128 | (c & 63)); }
+      else if (c >= 0xD800 && c <= 0xDBFF && i < str.length) {
+        c2 = str.charCodeAt(i++);
+        c = 0x10000 + ((c & 0x3FF) << 10) + (c2 & 0x3FF);
+        out.push(240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63));
+      } else { out.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63)); }
+    }
+    return out;
+  }
+  if (!globalThis.base64Encode) {
+    globalThis.base64Encode = function (s) {
+      var b = utf8Bytes(s), out = '', i;
+      for (i = 0; i + 2 < b.length; i += 3) {
+        var t = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+        out += B64[(t >> 18) & 63] + B64[(t >> 12) & 63] + B64[(t >> 6) & 63] + B64[t & 63];
+      }
+      var rest = b.length - i;
+      if (rest === 1) {
+        var t1 = b[i] << 16;
+        out += B64[(t1 >> 18) & 63] + B64[(t1 >> 12) & 63] + '==';
+      } else if (rest === 2) {
+        var t2 = (b[i] << 16) | (b[i + 1] << 8);
+        out += B64[(t2 >> 18) & 63] + B64[(t2 >> 12) & 63] + B64[(t2 >> 6) & 63] + '=';
+      }
+      return out;
+    };
+  }
+  if (!globalThis.base64Decode) {
+    globalThis.base64Decode = function (s) {
+      var str = String(s == null ? '' : s).replace(/[^A-Za-z0-9+/=]/g, ''), out = '', i, buf = [], b;
+      for (i = 0; i < str.length; i += 4) {
+        var a = B64.indexOf(str[i]), bb = B64.indexOf(str[i + 1]);
+        var c = B64.indexOf(str[i + 2]), d = B64.indexOf(str[i + 3]);
+        buf.push(((a << 2) | (bb >> 4)) & 255);
+        if (c >= 0) buf.push((((bb & 15) << 4) | (c >> 2)) & 255);
+        if (d >= 0) buf.push((((c & 3) << 6) | d) & 255);
+      }
+      for (b = 0; b < buf.length; b++) out += String.fromCharCode(buf[b]);
+      return out;
+    };
+  }
+
+  if (!globalThis.md5) {
+    var S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+             5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+             4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+             6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+    var K = [];
+    for (var k = 0; k < 64; k++) K[k] = (Math.abs(Math.sin(k + 1)) * 4294967296) | 0;
+    globalThis.md5 = function (input) {
+      var bytes = utf8Bytes(input), n = bytes.length, i, words = [];
+      for (i = 0; i < n; i++) words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << ((i % 4) * 8));
+      words[n >> 2] = (words[n >> 2] || 0) | (0x80 << ((n % 4) * 8));
+      var total = (((n + 8) >> 6) + 1) * 16;
+      while (words.length < total) words.push(0);
+      words[total - 2] = (n * 8) & 0xFFFFFFFF;
+      words[total - 1] = Math.floor(n / 536870912);
+      var a0 = 0x67452301, b0 = 0xEFCDAB89, c0 = 0x98BADCFE, d0 = 0x10325476;
+      for (var off = 0; off < total; off += 16) {
+        var A = a0, B = b0, C = c0, D = d0;
+        for (i = 0; i < 64; i++) {
+          var F, g;
+          if (i < 16) { F = (B & C) | (~B & D); g = i; }
+          else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+          else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+          else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+          F = (F + A + K[i] + (words[off + g] || 0)) | 0;
+          A = D; D = C; C = B;
+          B = (B + ((F << S[i]) | (F >>> (32 - S[i]))) | 0) | 0;
+        }
+        a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+      }
+      var hex = function (v) {
+        var s = '', j;
+        for (j = 0; j < 4; j++) {
+          var byte = (v >> (j * 8)) & 255;
+          s += (byte < 16 ? '0' : '') + byte.toString(16);
+        }
+        return s;
+      };
+      return hex(a0) + hex(b0) + hex(c0) + hex(d0);
+    };
+  }
+  return 'shims-ready';
+})();
+''';
+
+  String installShims() {
+    final result = _runtime.evaluate(_shimBootstrap, name: '<shim>');
+    if (result.isError) {
+      final message = '宿主垫片注入失败：${result.stringResult}';
+      logs.add(message);
+      return message;
+    }
+    final message = '宿主垫片：${result.stringResult}';
     logs.add(message);
     return message;
   }

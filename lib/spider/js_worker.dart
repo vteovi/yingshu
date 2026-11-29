@@ -98,6 +98,18 @@ void _entry(List<dynamic> args) {
       for (final name in <String>['init', 'home', 'category', 'detail', 'play', 'search']) {
         log('   typeof $name = ${spider.eval('typeof $name')}');
       }
+      log('   ${spider.installShims()}');
+      log('⑧ 真实规则端到端（310直播.js：init → homeVod）…');
+      const ruleUrl = 'https://ghproxy.net/https://raw.githubusercontent.com/'
+          'fantaiying7/EXT/refs/heads/main/310%E7%9B%B4%E6%92%92.js';
+      log('   init → ${spider.eval("(function(){try{globalThis.init('$ruleUrl');"
+          "return 'ok';}catch(e){return 'ERR '+e.message;}})()")}');
+      log('   homeVod → ${spider.eval("(function(){try{"
+          "var r=globalThis.homeVod({});var s=JSON.stringify(r);"
+          "return (s||'').substring(0,160);}catch(e){return 'ERR '+e.message;}})()")}');
+      log('   category → ${spider.eval("(function(){try{"
+          "var r=globalThis.category({},'0',1);var s=JSON.stringify(r);"
+          "return (s||'').substring(0,160);}catch(e){return 'ERR '+e.message;}})()")}');
     }
 
     if (spider.requestedUrls.isNotEmpty) {
