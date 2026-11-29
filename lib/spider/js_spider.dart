@@ -258,9 +258,15 @@ class JsSpider {
   String installHtmlParser() {
     final probe = _runtime.evaluate(
       "import * as c from 'assets://js/lib/cheerio.min.js';\n"
-          "globalThis.__cheerio = (c && typeof c.load === 'function') ? c : "
-          "((c && c.default && typeof c.default.load === 'function') ? c.default : null);\n"
-          "'ok';",
+          // cheerio.min.js 是「默认导出」才是真正的 cheerio 函数：
+          // 命名空间里的 c.html / c(el) 是残缺的转发（调起来报 e is not a function），
+          // 必须取 c.default。
+          "var real = null;\n"
+          "if (c && typeof c.default === 'function' && typeof c.default.load === 'function') real = c.default;\n"
+          "else if (typeof c === 'function' && typeof c.load === 'function') real = c;\n"
+          "else if (c && typeof c.load === 'function' && typeof c.html === 'function') real = c;\n"
+          "globalThis.__cheerio = real;\n"
+          "typeof (globalThis.__cheerio && globalThis.__cheerio.load);",
       name: '<cheerio>',
       evalFlags: JSEvalFlag.MODULE,
     );
