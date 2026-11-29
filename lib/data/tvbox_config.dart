@@ -2,12 +2,14 @@ import 'dart:convert';
 
 import '../core/tvbox_crypto.dart';
 import '../models/cms_source.dart';
+import '../models/live_channel.dart';
 
-/// 一次解析的结果：可直接入库的接口源 + 需要再拉一层的 TVBox 订阅地址。
+/// 一次解析的结果：可直接入库的接口源 + 需要再拉一层的 TVBox 订阅地址 + 直播源。
 class SourceBundle {
   const SourceBundle({
     this.sources = const <CmsSource>[],
     this.subscriptionUrls = const <String>[],
+    this.liveSources = const <LiveSource>[],
   });
 
   final List<CmsSource> sources;
@@ -15,7 +17,11 @@ class SourceBundle {
   /// TVBox 配置里 `urls` 字段里指向其它配置文件（或 txt 订阅）的地址。
   final List<String> subscriptionUrls;
 
-  bool get isEmpty => sources.isEmpty && subscriptionUrls.isEmpty;
+  /// TVBox 配置里 `lives` / `live` 声明的直播源（指向 live.txt / 直播 json）。
+  final List<LiveSource> liveSources;
+
+  bool get isEmpty =>
+      sources.isEmpty && subscriptionUrls.isEmpty && liveSources.isEmpty;
 }
 
 /// TVBox 配置解析。
@@ -84,7 +90,85 @@ SourceBundle parseSourceBundle(String text) {
   return SourceBundle(
     sources: _dedupe(sources),
     subscriptionUrls: urls.toSet().toList(growable: false),
+    liveSources: _collectLiveSources(decoded),
   );
+}
+
+/// 从 TVBox 配置顶层的 `lives` / `live` / `liveUrl` 里挑出直播源。
+///
+/// 真实配置里这几种写法都出现过：
+/// - `"lives": [{"name":"x","url":"http://…/live.txt"}]`
+/// - `"lives": {"name":"x","url":"…"}`（只有一条）
+/// - `"live": "http://…/live.m3u"`
+/// - `"lives": [{"group":"央视","name":"CCTV1","urls":[…]}]`（直接内嵌频道表）
+///
+/// 最后一种不是「源地址」而是频道本身，直接打包成一条内联直播源，省一次网络。
+List<LiveSource> _collectLiveSources(Map<dynamic, dynamic> config) {
+  final refs = <LiveSource>[];
+  final inlineChannels = <Map<String, dynamic>>[];
+
+  void takeSource(dynamic entry, {String fallbackName = ''}) {
+    if (entry == null) return;
+    if (entry is String) {
+      final url = entry.trim();
+      if (url.startsWith('http')) {
+        refs.add(LiveSource(
+          id: LiveSource.newId() + '_${refs.length}',
+          name: fallbackName.isEmpty ? '直播源${refs.length + 1}' : fallbackName,
+          url: url,
+        ));
+      }
+      return;
+    }
+    if (entry is! Map) return;
+    final map = Map<String, dynamic>.from(entry);
+    // 内嵌频道（带 group / urls）不是源地址
+    final hasChannelShape = map.containsKey('urls') ||
+        map.containsKey('group') ||
+        map.containsKey('channel');
+    final url = (map['url'] ?? map['api'] ?? map['liveUrl'] ?? '').toString().trim();
+    if (hasChannelShape && !url.contains('://')) {
+      inlineChannels.add(map);
+      return;
+    }
+    if (url.startsWith('http')) {
+      final name = (map['name'] ?? map['title'] ?? fallbackName).toString().trim();
+      refs.add(LiveSource(
+        id: LiveSource.newId() + '_${refs.length}',
+        name: name.isEmpty ? '直播源${refs.length + 1}' : name,
+        url: url,
+      ));
+    }
+  }
+
+  for (final key in const ['lives', 'live', 'liveUrl', 'live_url', 'liveConfig']) {
+    final value = config[key];
+    if (value == null) continue;
+    if (value is List) {
+      for (final item in value) {
+        takeSource(item, fallbackName: '${config['name'] ?? ''}直播');
+      }
+    } else {
+      takeSource(value, fallbackName: '${config['name'] ?? ''}直播');
+    }
+  }
+
+  if (inlineChannels.isNotEmpty) {
+    final text = jsonEncode(<String, dynamic>{'lives': inlineChannels});
+    refs.add(LiveSource(
+      id: LiveSource.newId() + '_inline',
+      name: '配置内直播',
+      inlineText: text,
+    ));
+  }
+
+  // 同名同地址去重
+  final seen = <String>{};
+  final result = <LiveSource>[];
+  for (final source in refs) {
+    if (seen.add(source.dedupeKey)) result.add(source);
+  }
+  return result;
 }
 
 /// 只想要接口源时的便捷入口。

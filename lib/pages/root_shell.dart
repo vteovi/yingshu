@@ -5,9 +5,10 @@ import '../theme/app_palette.dart';
 import 'favorites_page.dart';
 import 'history_page.dart';
 import 'home_page.dart';
+import 'live_page.dart';
 import 'settings_page.dart';
 
-/// 四个主入口，用 IndexedStack 保留各页状态。
+/// 五个主入口，用 IndexedStack 保留各页状态。
 ///
 /// 手机 / 窄屏：底部导航栏；
 /// 平板 / 大屏（宽 ≥ 900dp）：导航栏改成左侧竖条，正文占满剩余宽度。
@@ -33,6 +34,7 @@ class _RootShellState extends State<RootShell> {
 
   static const List<_Dest> _dests = [
     _Dest(Icons.home_outlined, Icons.home, '首页'),
+    _Dest(Icons.live_tv_outlined, Icons.live_tv, '直播'),
     _Dest(Icons.favorite_border, Icons.favorite, '收藏'),
     _Dest(Icons.history, Icons.history, '历史'),
     _Dest(Icons.settings_outlined, Icons.settings, '设置'),
@@ -130,14 +132,18 @@ class _RootShellState extends State<RootShell> {
     final pages = [
       const HomePage(),
       if (_visited.contains(1))
-        const FavoritesPage()
+        const LivePage()
       else
         const SizedBox.shrink(),
       if (_visited.contains(2))
-        const HistoryPage()
+        const FavoritesPage()
       else
         const SizedBox.shrink(),
       if (_visited.contains(3))
+        const HistoryPage()
+      else
+        const SizedBox.shrink(),
+      if (_visited.contains(4))
         const SettingsPage()
       else
         const SizedBox.shrink(),

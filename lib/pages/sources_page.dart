@@ -253,6 +253,7 @@ class SourcesPage extends StatelessWidget {
     }
 
     var added = await app.importSources(bundle.sources);
+    final liveAdded = await app.importLiveSources(bundle.liveSources);
     for (final url in bundle.subscriptionUrls) {
       try {
         added += await app.importFromUrl(url);
@@ -263,9 +264,10 @@ class SourcesPage extends StatelessWidget {
     if (!context.mounted) return;
     _snack(
         context,
-        added == 0
-            ? '这些源都已存在，原有 ${app.sources.length} 个源保留'
-            : '导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留');
+        (added == 0
+                ? '这些源都已存在，原有 ${app.sources.length} 个源保留'
+                : '导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留') +
+            (liveAdded > 0 ? '；另识别 ${liveAdded} 个直播源，到「直播」页刷新即可播放' : ''));
   }
 
   /// 本地 JSON / TXT 文件导入（TVBox 配置文件、影枢导出文件都可以）。
@@ -292,6 +294,7 @@ class SourcesPage extends StatelessWidget {
     }
 
     var added = await app.importSources(bundle.sources);
+    final liveAdded = await app.importLiveSources(bundle.liveSources);
     for (final url in bundle.subscriptionUrls) {
       try {
         added += await app.importFromUrl(url);
@@ -300,9 +303,10 @@ class SourcesPage extends StatelessWidget {
     if (!context.mounted) return;
     _snack(
       context,
-      added == 0
-          ? '文件里的源都已存在，原有 ${app.sources.length} 个源保留'
-          : '从文件导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留',
+      (added == 0
+              ? '文件里的源都已存在，原有 ${app.sources.length} 个源保留'
+              : '从文件导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留') +
+          (liveAdded > 0 ? '；另识别 ${liveAdded} 个直播源' : ''),
     );
   }
 
@@ -347,11 +351,13 @@ class SourcesPage extends StatelessWidget {
     try {
       final added = await app.importFromUrl(url);
       if (!context.mounted) return;
+      final liveAdded = app.lastLiveImportCount;
       _snack(
           context,
-          added == 0
-              ? '订阅内容中的源都已存在，原有 ${app.sources.length} 个源保留'
-              : '订阅导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留');
+          (added == 0
+                  ? '订阅内容中的源都已存在，原有 ${app.sources.length} 个源保留'
+                  : '订阅导入成功，新增 $added 个源 · 原有 ${app.sources.length - added} 个源保留') +
+              (liveAdded > 0 ? '；另识别 $liveAdded 个直播源' : ''));
     } catch (error) {
       if (!context.mounted) return;
       _snack(context, '订阅导入失败：$error');

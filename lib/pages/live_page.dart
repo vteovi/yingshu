@@ -1,0 +1,562 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../models/live_channel.dart';
+import '../state/app_state.dart';
+import '../theme/app_palette.dart';
+import 'live_player_page.dart';
+import 'live_sources_page.dart';
+import 'sources_page.dart';
+
+/// 直播页：分组 + 频道网格 + 搜索。
+///
+/// 频道来自所有「启用中」的直播源；选中的源只有一个时就直接用它的频道，
+/// 多个源时在顶部给一排源切换 chips（合并 / 单源都行）。
+class LivePage extends StatefulWidget {
+  const LivePage({super.key});
+
+  @override
+  State<LivePage> createState() => _LivePageState();
+}
+
+class _LivePageState extends State<LivePage> {
+  final TextEditingController _searchController = TextEditingController();
+
+  String _group = '';
+  String _keyword = '';
+  bool _searching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 冷启动进直播页：有源但没频道缓存（或缓存过期）就后台刷新一次
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final app = context.read<AppState>();
+      if (app.liveSources.isEmpty || app.liveLoading) return;
+      if (app.liveChannels.isEmpty) {
+        app.refreshLiveChannels();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    final palette = context.palette;
+    final all = app.liveChannels;
+    final groups = app.liveGroups;
+
+    // 分组 / 关键词都是纯本地筛选，不重新拉网络
+    final visible = all.where((channel) {
+      if (_group.isNotEmpty && channel.group != _group) return false;
+      if (_keyword.isEmpty) return true;
+      return channel.name.toLowerCase().contains(_keyword.toLowerCase());
+    }).toList(growable: false);
+
+    return Scaffold(
+      backgroundColor: palette.background,
+      appBar: AppBar(
+        backgroundColor: palette.surface,
+        title: _searching
+            ? TextField(
+                controller: _searchController,
+                autofocus: true,
+                style: TextStyle(color: palette.textPrimary, fontSize: 15),
+                decoration: const InputDecoration(
+                  hintText: '搜频道，如 CCTV1、湖南卫视',
+                  border: InputBorder.none,
+                ),
+                onChanged: (value) => setState(() => _keyword = value.trim()),
+              )
+            : Text(
+                _group.isEmpty ? '电视直播' : _group,
+                style: TextStyle(
+                  color: palette.textPrimary,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+        actions: [
+          IconButton(
+            tooltip: _searching ? '关闭搜索' : '搜索频道',
+            onPressed: () {
+              setState(() {
+                _searching = !_searching;
+                if (!_searching) {
+                  _keyword = '';
+                  _searchController.clear();
+                }
+              });
+            },
+            icon: Icon(
+              _searching ? Icons.close : Icons.search,
+              color: palette.textSecondary,
+            ),
+          ),
+          IconButton(
+            tooltip: '直播源管理',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const LiveSourcesPage(),
+              ),
+            ),
+            icon: Icon(Icons.dns_outlined, color: palette.textSecondary),
+          ),
+          IconButton(
+            tooltip: '刷新频道',
+            onPressed: app.liveLoading
+                ? null
+                : () => _refresh(context, app),
+            icon: app.liveLoading
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      value: app.liveProgress == 0 ? null : app.liveProgress,
+                      color: palette.textSecondary,
+                    ),
+                  )
+                : Icon(Icons.refresh, color: palette.textSecondary),
+          ),
+        ],
+      ),
+      body: all.isEmpty && app.liveSources.isEmpty
+          ? _EmptyLive(onManage: () => _openSources(context))
+          : all.isEmpty
+              ? _WaitingLive(
+                  loading: app.liveLoading,
+                  progress: app.liveProgress,
+                  done: app.liveDone,
+                  total: app.liveTotal,
+                  error: app.liveError,
+                  onRefresh: () => _refresh(context, app),
+                  onManage: () => _openSources(context),
+                )
+              : Column(
+                  children: [
+                    if (app.liveSources.where((s) => s.enabled).length > 1)
+                      _SourceStrip(app: app),
+                    if (groups.length > 1)
+                      _GroupStrip(
+                        groups: groups,
+                        selected: _group,
+                        onSelect: (value) => setState(() => _group = value),
+                      ),
+                    if (app.liveError != null)
+                      Container(
+                        margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                        child: Text(
+                          app.liveError!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFFFF8A8A),
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: visible.isEmpty
+                          ? Center(
+                              child: Text(
+                                '没有匹配的频道',
+                                style: TextStyle(color: palette.textFaint),
+                              ),
+                            )
+                          : _ChannelGrid(
+                              channels: visible,
+                              onOpen: (channel) => _openChannel(app, channel),
+                            ),
+                    ),
+                  ],
+                ),
+    );
+  }
+
+  Future<void> _refresh(BuildContext context, AppState app) async {
+    final result = await app.refreshLiveChannels();
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    if (result.errors.isEmpty) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('已刷新：${result.sources} 个源 · ${result.channels} 个频道'),
+        duration: const Duration(seconds: 2),
+      ));
+    } else {
+      messenger.showSnackBar(SnackBar(
+        content: Text(
+          result.sources == 0
+              ? '刷新失败：${result.errors.first}'
+              : '部分源失败：${result.errors.first}',
+        ),
+        duration: const Duration(seconds: 3),
+      ));
+    }
+  }
+
+  void _openChannel(AppState app, LiveChannel channel) {
+    final list = app.liveChannels
+        .where((item) => item.group == channel.group)
+        .toList(growable: false);
+    final index = list.indexWhere((item) => item.name == channel.name);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LivePlayerPage(
+          group: channel.group,
+          channels: list.isEmpty ? <LiveChannel>[channel] : list,
+          initialIndex: index < 0 ? 0 : index,
+        ),
+      ),
+    );
+  }
+
+  void _openSources(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const LiveSourcesPage()),
+    );
+  }
+}
+
+/// 多个直播源时的源切换条：第一个是「全部」。
+class _SourceStrip extends StatelessWidget {
+  const _SourceStrip({required this.app});
+
+  final AppState app;
+
+  @override
+  Widget build(BuildContext context) {
+    final sources = app.liveSources.where((source) => source.enabled).toList();
+    return SizedBox(
+      height: 40,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        children: [
+          for (final entry in <MapEntry<String, String>>[
+            const MapEntry<String, String>('', '全部'),
+            for (final source in sources) MapEntry<String, String>(source.id, source.name),
+          ])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _Pill(
+                label: entry.key.isEmpty
+                    ? '全部'
+                    : '${entry.value}·${app.liveChannelCountOf(entry.key)}',
+                selected: app.liveSelectedSourceId == entry.key,
+                onTap: () => app.selectLiveSource(entry.key),
+                fontSize: 11.5,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 分组切换条：横向滚动，第一个是「全部」。
+class _GroupStrip extends StatelessWidget {
+  const _GroupStrip({
+    required this.groups,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  final List<String> groups;
+  final String selected;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 42,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: _Pill(
+              label: '全部',
+              selected: selected.isEmpty,
+              onTap: () => onSelect(''),
+            ),
+          ),
+          for (final group in groups)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _Pill(
+                label: group,
+                selected: selected == group,
+                onTap: () => onSelect(group),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.fontSize = 13,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = isDark ? const Color(0xFF4D8DFF) : const Color(0xFF2F6BFF);
+    return Material(
+      color: selected
+          ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
+          : palette.surfaceHigh,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              color: selected ? accent : palette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 频道网格：列数跟着屏宽走，手机 3 列、平板 5~8 列。
+class _ChannelGrid extends StatelessWidget {
+    const _ChannelGrid({required this.channels, required this.onOpen});
+
+  final List<LiveChannel> channels;
+  final ValueChanged<LiveChannel> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = (constraints.maxWidth / 108).floor().clamp(3, 8);
+        return GridView.builder(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            childAspectRatio: 2.1,
+          ),
+          itemCount: channels.length,
+          itemBuilder: (context, index) {
+            final channel = channels[index];
+            return Material(
+              color: palette.surfaceHigh,
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => onOpen(channel),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: palette.border, width: 0.8),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  alignment: Alignment.center,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Text(
+                        channel.name,
+                        maxLines: 2,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.2,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      if (channel.hasBackup)
+                        Positioned(
+                          right: -4,
+                          bottom: -2,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: palette.background,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${channel.urls.length}路',
+                              style: TextStyle(
+                                fontSize: 9,
+                                color: palette.textFaint,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _EmptyLive extends StatelessWidget {
+  const _EmptyLive({required this.onManage});
+
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.live_tv_outlined, size: 52, color: palette.textFaint),
+            const SizedBox(height: 14),
+            Text(
+              '还没有直播源',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: palette.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '支持 TVBox 的直播源：live.txt 分组文本、直播 JSON、m3u 列表；\n'
+              '导入 TVBox 配置时会自动识别其中的直播地址。',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, height: 1.5, color: palette.textSecondary),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: onManage,
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('添加直播源'),
+            ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const SourcesPage()),
+              ),
+              child: const Text('先去导入 TVBox 订阅源'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WaitingLive extends StatelessWidget {
+  const _WaitingLive({
+    required this.loading,
+    required this.progress,
+    required this.done,
+    required this.total,
+    required this.error,
+    required this.onRefresh,
+    required this.onManage,
+  });
+
+  final bool loading;
+  final double progress;
+  final int done;
+  final int total;
+  final String? error;
+  final VoidCallback onRefresh;
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (loading) ...[
+              SizedBox(
+                width: 180,
+                child: LinearProgressIndicator(
+                  value: progress == 0 ? null : progress,
+                  minHeight: 3,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '正在解析直播源 $done/$total',
+                style: TextStyle(fontSize: 12, color: palette.textSecondary),
+              ),
+            ] else if (error != null) ...[
+              Icon(Icons.error_outline, size: 40, color: palette.textFaint),
+              const SizedBox(height: 10),
+              Text(
+                error!,
+                textAlign: TextAlign.center,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, height: 1.5, color: palette.textSecondary),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonal(onPressed: onRefresh, child: const Text('重新解析')),
+            ] else ...[
+              Icon(Icons.live_tv_outlined, size: 48, color: palette.textFaint),
+              const SizedBox(height: 12),
+              Text(
+                '还没有解析出频道',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: palette.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '点右上角刷新，或检查直播源是否可用',
+                style: TextStyle(fontSize: 12, color: palette.textSecondary),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonal(onPressed: onRefresh, child: const Text('刷新频道')),
+            ],
+            const SizedBox(height: 10),
+            TextButton(onPressed: onManage, child: const Text('管理直播源')),
+          ],
+        ),
+      ),
+    );
+  }
+}

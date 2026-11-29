@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 import '../core/constants.dart';
 import '../core/lan_sync.dart';
 import '../data/cms_api.dart';
+import '../data/live_parser.dart';
 import '../data/local_store.dart';
 import '../data/subscription.dart';
 import '../data/tvbox_config.dart';
 import '../models/cms_source.dart';
+import '../models/live_channel.dart';
 import '../models/media_record.dart';
 import '../models/source_health.dart';
 import '../models/vod.dart';
@@ -25,6 +27,26 @@ class SourceCheckSummary {
   final int available;
   final int unavailable;
   final int total;
+}
+
+/// 一次直播源刷新的结果。
+class LiveRefreshResult {
+  const LiveRefreshResult({
+    required this.sources,
+    required this.channels,
+    required this.errors,
+  });
+
+  /// 成功解析的源数量。
+  final int sources;
+
+  /// 当前视图（合并 / 单源）下的频道总数。
+  final int channels;
+
+  /// 失败原因，一行一个。
+  final List<String> errors;
+
+  bool get allFailed => sources == 0 && errors.isNotEmpty;
 }
 
 /// 一次备份恢复的结果。
@@ -187,6 +209,19 @@ class AppState extends ChangeNotifier {
   String _externalPlayerPackage = '';
   String _externalPlayerLabel = '';
 
+  /// 直播源列表：TVBox 配置里识别的 lives 条目、用户手动添加的地址 / 文本。
+  final List<LiveSource> _liveSources = [];
+
+  /// 每个直播源解析出来的频道（按源 id 缓存，刷新一源不影响其它源）。
+  final Map<String, LiveBundle> _liveChannelCache = {};
+
+  /// 当前只看某一个源：空 = 所有启用中的源合并。
+  String _liveSelectedSourceId = '';
+  bool _liveLoading = false;
+  int _liveDone = 0;
+  int _liveTotal = 0;
+  String? _liveError;
+
   CmsApi get api => _api;
   String get userAgent => _userAgent;
   bool get autoPlayNext => _autoPlayNext;
@@ -202,6 +237,45 @@ class AppState extends ChangeNotifier {
   bool get autoLoadMore => _autoLoadMore;
   String get externalPlayerPackage => _externalPlayerPackage;
   String get externalPlayerLabel => _externalPlayerLabel;
+
+  // -------------------------------------------------------------- 直播状态
+  List<LiveSource> get liveSources => List.unmodifiable(_liveSources);
+
+  /// 当前选中的直播源 id；空串表示「全部源合并」。
+  String get liveSelectedSourceId => _liveSelectedSourceId;
+
+  bool get liveLoading => _liveLoading;
+  int get liveDone => _liveDone;
+  int get liveTotal => _liveTotal;
+  double get liveProgress => _liveTotal == 0 ? 0 : _liveDone / _liveTotal;
+
+  /// 最近的直播刷新错误（多行文本，界面直接展示）。
+  String? get liveError => _liveError;
+
+  bool get hasEnabledLiveSource =>
+      _liveSources.any((source) => source.enabled);
+
+  /// 某个源缓存了多少频道（源管理页显示用）。
+  int liveChannelCountOf(String sourceId) =>
+      _liveChannelCache[sourceId]?.channels.length ?? 0;
+
+  /// 当前视图对应的频道集合：选中单源就只用那一源，否则合并所有启用的源。
+  LiveBundle get activeLiveBundle {
+    if (_liveSelectedSourceId.isNotEmpty) {
+      return _liveChannelCache[_liveSelectedSourceId] ?? const LiveBundle();
+    }
+    final bundles = <LiveBundle>[
+      for (final source in _liveSources)
+        if (source.enabled) _liveChannelCache[source.id] ?? const LiveBundle(),
+    ];
+    return LiveBundle.merge(bundles);
+  }
+
+  List<LiveChannel> get liveChannels => activeLiveBundle.channels
+      .where((channel) => channel.name.isNotEmpty)
+      .toList(growable: false);
+
+  List<String> get liveGroups => activeLiveBundle.groupNames;
 
   /// 兼容旧调用：横向卡片 = 海报样式选了「横向」
   bool get landscapeCard => _posterMode == PosterMode.landscape;
@@ -299,6 +373,32 @@ class AppState extends ChangeNotifier {
       final keyword = (map['keyword'] ?? '').toString().trim();
       if (keyword.isNotEmpty && !_searchHistory.contains(keyword)) {
         _searchHistory.add(keyword);
+      }
+    }
+
+    // 直播源 + 频道缓存：缓存直接读回来，冷启动进直播页就有频道可点
+    for (final map in _store.readList(LocalStore.keyLiveSources)) {
+      final source = LiveSource.fromJson(map);
+      if (source.id.isNotEmpty &&
+          (source.url.trim().isNotEmpty || source.isInline)) {
+        _liveSources.add(source);
+      }
+    }
+    final liveChannelsRaw = _store.readMap(LocalStore.keyLiveChannels);
+    for (final entry in liveChannelsRaw.entries) {
+      final list = entry.value;
+      if (list is! List) continue;
+      final channels = <LiveChannel>[];
+      for (final item in list) {
+        if (item is Map) {
+          final channel = LiveChannel.fromJson(Map<String, dynamic>.from(item));
+          if (channel.name.isNotEmpty && channel.urls.isNotEmpty) {
+            channels.add(channel);
+          }
+        }
+      }
+      if (channels.isNotEmpty) {
+        _liveChannelCache[entry.key] = LiveBundle(channels: channels);
       }
     }
 
@@ -477,14 +577,23 @@ class AppState extends ChangeNotifier {
     return added;
   }
 
+  /// 上一次导入顺带识别到的直播源数量（导入完成的提示里会带上）。
+  int _lastLiveImportCount = 0;
+  int get lastLiveImportCount => _lastLiveImportCount;
+
   Future<int> importFromUrl(String url) async {
-    final list = await _fetcher.fetch(url);
-    return importSources(list);
+    final bundle = await _fetcher.fetchBundle(url);
+    final added = await importSources(bundle.sources);
+    _lastLiveImportCount = await importLiveSources(bundle.liveSources);
+    return added;
   }
 
   /// 导入粘贴内容 / 本地配置文件内容（支持 TVBox 配置与自有格式）。
   Future<int> importFromText(String text) async {
-    return importSources(parseSourceBundle(text).sources);
+    final bundle = parseSourceBundle(text);
+    final added = await importSources(bundle.sources);
+    _lastLiveImportCount = await importLiveSources(bundle.liveSources);
+    return added;
   }
 
   Future<void> _persistSources() {
@@ -1046,6 +1155,8 @@ class AppState extends ChangeNotifier {
           _favorites.map((item) => item.toJson()).toList(growable: false),
       'history': _history.map((item) => item.toJson()).toList(growable: false),
       'searchHistory': _searchHistory,
+      'liveSources':
+          _liveSources.map((source) => source.toJson()).toList(growable: false),
       'settings': _settingsMap(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
@@ -1077,6 +1188,7 @@ class AppState extends ChangeNotifier {
     final sources = _asMapList(map['sources']);
     final favorites = _asMapList(map['favorites']);
     final history = _asMapList(map['history']);
+    final liveSources = _asMapList(map['liveSources']);
     final keywords = (map['searchHistory'] is List)
         ? (map['searchHistory'] as List)
             .map((item) => item.toString().trim())
@@ -1091,9 +1203,13 @@ class AppState extends ChangeNotifier {
         favorites.isEmpty &&
         history.isEmpty &&
         keywords.isEmpty &&
+        liveSources.isEmpty &&
         settings.isEmpty) {
       throw const FormatException('这个文件里没有可恢复的数据');
     }
+
+    var addedKeywords = 0;
+    var appliedSettings = 0;
 
     // 数据部分：完全不碰设置，避免和下面的「覆盖设置」打架
     final merged = await mergeSyncData(LanSyncData(
@@ -1102,7 +1218,25 @@ class AppState extends ChangeNotifier {
       history: history,
     ));
 
-    var appliedSettings = 0;
+    // 直播源只增不覆盖，按「地址 / 文本」去重
+    var addedLiveSources = 0;
+    for (final item in liveSources) {
+      final source = LiveSource.fromJson(item);
+      if (source.url.trim().isEmpty && !source.isInline) continue;
+      final exists =
+          _liveSources.any((s) => s.dedupeKey == source.dedupeKey);
+      if (exists) continue;
+      _liveSources.add(LiveSource(
+        id: LiveSource.newId(),
+        name: source.name.trim().isEmpty ? '直播源' : source.name.trim(),
+        url: source.url.trim(),
+        inlineText: source.inlineText,
+        enabled: source.enabled,
+      ));
+      addedLiveSources++;
+    }
+    if (addedLiveSources > 0) await _persistLiveSources();
+
     if (settings.isNotEmpty) {
       final ua = (settings['userAgent'] ?? '').toString().trim();
       if (ua.isNotEmpty) {
@@ -1167,7 +1301,6 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    var addedKeywords = 0;
     for (final keyword in keywords) {
       final exists = _searchHistory.any(
         (item) => item.toLowerCase() == keyword.toLowerCase(),
@@ -1185,7 +1318,6 @@ class AppState extends ChangeNotifier {
       if (addedKeywords > 0) _persistSearchHistory(),
     ]);
     notifyListeners();
-
     return BackupRestoreResult(
       sources: merged.sources,
       favorites: merged.favorites,
@@ -1194,6 +1326,221 @@ class AppState extends ChangeNotifier {
       searchKeywords: addedKeywords,
       settings: appliedSettings,
     );
+  }
+
+  // ------------------------------------------------------------------ 直播
+
+  /// 切换只看某个源（空串 = 全部源合并）。
+  void selectLiveSource(String sourceId) {
+    if (_liveSelectedSourceId == sourceId) return;
+    _liveSelectedSourceId = sourceId;
+    notifyListeners();
+  }
+
+  /// 添加一条直播源（地址或粘贴的文本）。重复的返回 false。
+  Future<bool> addLiveSource({
+    required String name,
+    String url = '',
+    String inlineText = '',
+    bool refresh = true,
+  }) async {
+    final trimmedUrl = url.trim();
+    final trimmedText = inlineText.trim();
+    if (trimmedUrl.isEmpty && trimmedText.isEmpty) return false;
+
+    final candidate = LiveSource(
+      id: LiveSource.newId(),
+      name: name.trim().isEmpty
+          ? (_hostOf(trimmedUrl) ?? '直播源')
+          : name.trim(),
+      url: trimmedUrl,
+      inlineText: trimmedText,
+    );
+    final exists = _liveSources.any(
+      (source) => source.dedupeKey == candidate.dedupeKey,
+    );
+    if (exists) return false;
+
+    _liveSources.add(candidate);
+    await _persistLiveSources();
+    notifyListeners();
+    if (refresh) await refreshLiveChannels(onlyIds: <String>{candidate.id});
+    return true;
+  }
+
+  /// 订阅导入时顺带识别到的直播源：批量入库，不立即刷新（导入流程统一刷）。
+  Future<int> importLiveSources(List<LiveSource> incoming) async {
+    var added = 0;
+    for (final source in incoming) {
+      final exists = _liveSources.any(
+        (item) => item.dedupeKey == source.dedupeKey,
+      );
+      if (exists) continue;
+      _liveSources.add(LiveSource(
+        id: LiveSource.newId(),
+        name: source.name.trim().isEmpty ? '直播源' : source.name.trim(),
+        url: source.url.trim(),
+        inlineText: source.inlineText,
+        lastCount: source.lastCount,
+      ));
+      added++;
+    }
+    if (added > 0) {
+      await _persistLiveSources();
+      notifyListeners();
+    }
+    return added;
+  }
+
+  Future<void> removeLiveSource(String sourceId) async {
+    _liveSources.removeWhere((source) => source.id == sourceId);
+    _liveChannelCache.remove(sourceId);
+    if (_liveSelectedSourceId == sourceId) _liveSelectedSourceId = '';
+    await _persistLive();
+    notifyListeners();
+  }
+
+  Future<void> setLiveSourceEnabled(String sourceId, bool enabled) async {
+    final index = _liveSources.indexWhere((source) => source.id == sourceId);
+    if (index < 0) return;
+    if (_liveSources[index].enabled == enabled) return;
+    _liveSources[index] = _liveSources[index].copyWith(enabled: enabled);
+    await _persistLiveSources();
+    notifyListeners();
+  }
+
+  /// 拉取并解析直播源（[onlyIds] 指定就只刷这几个）。
+  ///
+  /// 单源失败不影响其它源：成功的进缓存，失败的攒成一行行提示。
+  Future<LiveRefreshResult> refreshLiveChannels({Set<String>? onlyIds}) async {
+    final targets = _liveSources
+        .where((source) =>
+            source.enabled && (onlyIds == null || onlyIds.contains(source.id)))
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      return const LiveRefreshResult(
+        sources: 0,
+        channels: 0,
+        errors: <String>['还没有启用中的直播源'],
+      );
+    }
+
+    _liveLoading = true;
+    _liveDone = 0;
+    _liveTotal = targets.length;
+    _liveError = null;
+    notifyListeners();
+
+    var okSources = 0;
+    final errors = <String>[];
+
+    for (final source in targets) {
+      try {
+        final text = source.isInline
+            ? source.inlineText
+            : await _fetcher.downloadText(source.url);
+        var bundle = parseLiveContent(text);
+        // 用户直接加了分享站的导航页：从页面里捞「像直播配置」的地址再试一遍
+        if (bundle.channels.isEmpty && looksLikeHtmlPage(text)) {
+          for (final candidate in liveUrlCandidates(text)) {
+            try {
+              final nested = await _fetcher.downloadText(candidate);
+              final parsed = parseLiveContent(nested);
+              if (parsed.channels.length >= 2) {
+                bundle = parsed;
+                break;
+              }
+              // 候选是 TVBox 配置本身：顺着它声明的 lives 直播地址再拉一层
+              final configLives = parseSourceBundle(nested).liveSources;
+              var found = false;
+              for (final live in configLives) {
+                if (live.url.trim().isEmpty) continue;
+                try {
+                  final liveText = await _fetcher.downloadText(live.url);
+                  final liveBundle = parseLiveContent(liveText);
+                  if (liveBundle.channels.isNotEmpty) {
+                    bundle = liveBundle;
+                    found = true;
+                    break;
+                  }
+                } catch (_) {}
+              }
+              if (found) break;
+            } catch (_) {
+              // 这个候选地址不通，试下一个
+            }
+          }
+        }
+        if (bundle.channels.isEmpty) {
+          errors.add('${source.name}：'
+              '${describeLiveUnsupported(text) ?? '没有解析到频道'}');
+        } else {
+          _liveChannelCache[source.id] = bundle;
+          final index = _liveSources.indexWhere((item) => item.id == source.id);
+          if (index >= 0) {
+            _liveSources[index] = _liveSources[index]
+                .copyWith(lastCount: bundle.channels.length);
+          }
+          okSources++;
+        }
+      } catch (error) {
+        errors.add('${source.name}：${_liveErrorMessage(error)}');
+      }
+      _liveDone++;
+      notifyListeners();
+    }
+
+    _liveLoading = false;
+    _liveError = errors.isEmpty ? null : errors.join('\n');
+    _liveSelectedSourceId = _liveSelectedSourceId.isEmpty ||
+            _liveSources.any((s) => s.id == _liveSelectedSourceId)
+        ? _liveSelectedSourceId
+        : '';
+    await _persistLive();
+    notifyListeners();
+
+    return LiveRefreshResult(
+      sources: okSources,
+      channels: activeLiveBundle.channels.length,
+      errors: errors,
+    );
+  }
+
+  static String _liveErrorMessage(Object error) {
+    final text = '$error'.replaceFirst('Exception: ', '');
+    if (text.contains('SocketException') || text.contains('DNS')) {
+      return '网络连不上（域名解析或连接失败）';
+    }
+    if (text.contains('Timeout') || text.contains('timeout')) {
+      return '请求超时';
+    }
+    return text;
+  }
+
+  static String? _hostOf(String url) {
+    if (url.trim().isEmpty) return null;
+    final host = Uri.tryParse(url.trim())?.host;
+    return (host == null || host.isEmpty) ? null : host;
+  }
+
+  Future<void> _persistLiveSources() {
+    return _store.writeList(
+      LocalStore.keyLiveSources,
+      _liveSources.map((source) => source.toJson()).toList(growable: false),
+    );
+  }
+
+  /// 源列表 + 频道缓存一起落盘。
+  Future<void> _persistLive() async {
+    await Future.wait(<Future<void>>[
+      _persistLiveSources(),
+      _store.writeMap(LocalStore.keyLiveChannels, <String, dynamic>{
+        for (final entry in _liveChannelCache.entries)
+          entry.key: entry.value.channels
+              .map((channel) => channel.toJson())
+              .toList(growable: false),
+      }),
+    ]);
   }
 
   // ------------------------------------------------------------------ 设置

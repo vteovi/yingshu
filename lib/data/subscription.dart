@@ -1,7 +1,9 @@
 import 'package:dio/dio.dart';
 
 import '../core/constants.dart';
+import '../core/idn.dart';
 import '../models/cms_source.dart';
+import '../models/live_channel.dart';
 import 'tvbox_config.dart';
 
 /// 订阅地址 / 订阅文本解析，兼容影枢自有格式和 TVBox 配置格式。
@@ -95,20 +97,91 @@ class SubscriptionFetcher {
     }
 
     final sources = <CmsSource>[...bundle.sources];
+    final liveSources = <LiveSource>[...bundle.liveSources];
     if (depth + 1 < maxDepth) {
       for (final nested in bundle.subscriptionUrls) {
         try {
           final child = await fetchBundle(nested, depth: depth + 1, visited: seen);
           sources.addAll(child.sources);
+          liveSources.addAll(child.liveSources);
         } catch (_) {
           // 单个子订阅失败不影响整体导入
         }
       }
     }
-    return SourceBundle(sources: sources, subscriptionUrls: bundle.subscriptionUrls);
+    return SourceBundle(
+      sources: sources,
+      subscriptionUrls: bundle.subscriptionUrls,
+      liveSources: _dedupeLiveSources(liveSources),
+    );
+  }
+
+  static List<LiveSource> _dedupeLiveSources(List<LiveSource> input) {
+    final seen = <String>{};
+    final out = <LiveSource>[];
+    for (final source in input) {
+      if (source.isInline || source.url.trim().isNotEmpty) {
+        final key = source.dedupeKey;
+        if (seen.add(key)) out.add(source);
+      }
+    }
+    return out;
+  }
+
+  /// 直接把一个地址的内容拉成文本（直播源也用同一套 UA 轮询 + 中文域名处理）。
+  Future<String> downloadText(String url) async {
+    final normalized = _normalizeUrl(url);
+    final uri = Uri.tryParse(normalized);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw Exception('地址不合法');
+    }
+    final target = Idn.toAsciiUrl(uri.toString());
+    final body = await _download(target);
+    if (_looksLikeTextPayload(body)) return body;
+
+    // okhttp UA 拿到的是图片 / 二进制时，换浏览器 UA 再要一次：
+    // 这类分享站按 UA 分发，浏览器 UA 一般能拿到带链接的导航页。
+    try {
+      final response = await _dio.get<String>(
+        target,
+        options: Options(
+          responseType: ResponseType.plain,
+          headers: {
+            'User-Agent': userAgent,
+            'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+          },
+        ),
+      );
+      final html = response.data ?? '';
+      if (_looksLikeTextPayload(html)) return html;
+    } catch (_) {
+      // 浏览器 UA 也拿不到就沿用原来的内容
+    }
+    return body;
+  }
+
+  /// 内容是不是可读文本（直播源 / 配置 / 网页），用来排除图片之类的二进制。
+  static bool _looksLikeTextPayload(String text) {
+    final t = text.trim();
+    if (t.isEmpty) return false;
+    // UTF-8 解码失败的替换字符：图片 / 二进制基本都会带上一堆
+    if (t.contains('\uFFFD')) return false;
+    if (t.startsWith('{') || t.startsWith('[') || t.startsWith('<')) return true;
+    if (t.contains('#genre#') || t.contains('#EXTM3U')) return true;
+    final head = t.substring(0, t.length < 120 ? t.length : 120).toLowerCase();
+    if (head.startsWith('<!doctype') || head.contains('<html')) return true;
+    // 二进制里夹大量不可打印字符的，当成图片之类
+    final units = t.codeUnits;
+    var weird = 0;
+    for (final unit in units) {
+      if (unit < 9 || (unit > 13 && unit < 32) || unit == 0xFFFD) weird++;
+    }
+    return units.isEmpty ? false : weird * 8 < units.length;
   }
 
   Future<String> _download(String url) async {
+    // 中文域名（如 www.饭太硬.cc）先转成 punycode，否则 DNS 直接失败
+    final target = Idn.toAsciiUrl(url);
     String? fallbackHtml;
     String? firstError;
     // 先按 TVBox 客户端的 UA 试（配置站大多只对 okhttp 放行），再退回用户设置的 UA
@@ -121,7 +194,7 @@ class SubscriptionFetcher {
     for (final ua in userAgents) {
       try {
         final response = await _dio.get<String>(
-          url,
+          target,
           options: Options(
             responseType: ResponseType.plain,
             headers: {

@@ -68,7 +68,14 @@ class TvBoxCrypto {
         Uint8List.fromList(keyBytes),
         Uint8List.fromList(ivBytes),
       );
-      final out = utf8.decode(plain, allowMalformed: true).trim();
+      var out = utf8.decode(plain, allowMalformed: true).trim();
+      // 很多配置作者会在 JSON 前面加几行 `//` 留言，先剥掉再判断是不是 JSON，
+      // 否则明明解密成功却因为首字符不是 `{` 被判成「不是加密配置」。
+      while (out.startsWith('//')) {
+        final newline = out.indexOf('\n');
+        if (newline < 0) return null;
+        out = out.substring(newline + 1).trimLeft();
+      }
       if (!out.startsWith('{') && !out.startsWith('[')) return null;
       return out;
     } catch (_) {
