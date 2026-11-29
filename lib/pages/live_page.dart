@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../core/external_player.dart';
 import '../models/live_channel.dart';
 import '../state/app_state.dart';
 import '../theme/app_palette.dart';
@@ -26,6 +27,10 @@ class _LivePageState extends State<LivePage> {
   String _keyword = '';
   bool _searching = false;
 
+  /// 0 = 全部，1 = 收藏；PageView 负责左右滑动切换。
+  int _tab = 0;
+  final PageController _tabController = PageController();
+
   @override
   void initState() {
     super.initState();
@@ -42,6 +47,7 @@ class _LivePageState extends State<LivePage> {
   @override
   void dispose() {
     _searchController.dispose();
+    _tabController.dispose();
     super.dispose();
   }
 
@@ -100,6 +106,20 @@ class _LivePageState extends State<LivePage> {
             ),
           ),
           IconButton(
+            tooltip: app.livePlayExternal
+                ? '当前：跳第三方应用播放，点一下改为应用内播放'
+                : '当前：应用内播放，点一下改为跳第三方应用',
+            onPressed: () => _togglePlayMode(app),
+            icon: Icon(
+              app.livePlayExternal
+                  ? Icons.open_in_new
+                  : Icons.smart_display_outlined,
+              color: app.livePlayExternal
+                  ? const Color(0xFF4D8DFF)
+                  : palette.textSecondary,
+            ),
+          ),
+          IconButton(
             tooltip: '直播源管理',
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -139,6 +159,12 @@ class _LivePageState extends State<LivePage> {
                     app: app,
                     onManage: () => _openSources(context),
                   ),
+                // 「全部 / 收藏」：点标题切页，也可以直接左右滑动内容区
+                _TabHeader(
+                  index: _tab,
+                  favoriteCount: app.liveFavorites.length,
+                  onSelect: (index) => _switchTab(index),
+                ),
                 Expanded(
                   child: all.isEmpty
                       ? _WaitingLive(
@@ -150,49 +176,129 @@ class _LivePageState extends State<LivePage> {
                           onRefresh: () => _refresh(context, app),
                           onManage: () => _openSources(context),
                         )
-                      : Column(
+                      : PageView(
+                          controller: _tabController,
+                          onPageChanged: (index) =>
+                              setState(() => _tab = index),
                           children: [
-                            if (groups.length > 1)
-                              _GroupStrip(
-                                groups: groups,
-                                selected: _group,
-                                onSelect: (value) =>
-                                    setState(() => _group = value),
-                              ),
-                            if (app.liveError != null)
-                              Container(
-                                margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                                child: Text(
-                                  app.liveError!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Color(0xFFFF8A8A),
-                                  ),
-                                ),
-                              ),
-                            Expanded(
-                              child: visible.isEmpty
-                                  ? Center(
-                                      child: Text(
-                                        '没有匹配的频道',
-                                        style:
-                                            TextStyle(color: palette.textFaint),
-                                      ),
-                                    )
-                                  : _ChannelGrid(
-                                      channels: visible,
-                                      onOpen: (channel) =>
-                                          _openChannel(app, channel),
-                                    ),
-                            ),
+                            _buildAllTab(app, palette, groups, visible),
+                            _buildFavoriteTab(app, palette),
                           ],
                         ),
                 ),
               ],
             ),
     );
+  }
+
+  Widget _buildAllTab(
+    AppState app,
+    AppPalette palette,
+    List<String> groups,
+    List<LiveChannel> visible,
+  ) {
+    return Column(
+      children: [
+        if (groups.length > 1)
+          _GroupStrip(
+            groups: groups,
+            selected: _group,
+            onSelect: (value) => setState(() => _group = value),
+          ),
+        if (app.liveError != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+            child: Text(
+              app.liveError!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, color: Color(0xFFFF8A8A)),
+            ),
+          ),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: Text(
+                    '没有匹配的频道',
+                    style: TextStyle(color: palette.textFaint),
+                  ),
+                )
+              : _ChannelGrid(
+                  channels: visible,
+                  onOpen: (channel) => _openChannel(app, channel),
+                  onLongPress: (channel) => _toggleFavorite(app, channel),
+                  isFavorite: app.isLiveFavorite,
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFavoriteTab(AppState app, AppPalette palette) {
+    final favorites = app.liveFavorites.where((channel) {
+      if (_keyword.isEmpty) return true;
+      return channel.name.toLowerCase().contains(_keyword.toLowerCase());
+    }).toList(growable: false);
+    if (favorites.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(28, 0, 28, 40),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.star_border_rounded,
+                  size: 38, color: palette.textFaint),
+              const SizedBox(height: 12),
+              Text(
+                '还没有收藏的频道\n在频道上长按就能收藏，之后在这里快速打开',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: palette.textSecondary, fontSize: 12.5, height: 1.6),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return _ChannelGrid(
+      channels: favorites,
+      onOpen: (channel) => _openChannel(app, channel),
+      onLongPress: (channel) => _toggleFavorite(app, channel),
+      isFavorite: app.isLiveFavorite,
+    );
+  }
+
+  void _switchTab(int index) {
+    if (index == _tab) return;
+    setState(() => _tab = index);
+    _tabController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _togglePlayMode(AppState app) {
+    final next = !app.livePlayExternal;
+    app.setLivePlayExternal(next);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(SnackBar(
+      content: Text(next ? '直播改由第三方应用播放' : '直播回到应用内播放'),
+      duration: const Duration(seconds: 2),
+    ));
+  }
+
+  void _toggleFavorite(AppState app, LiveChannel channel) {
+    final wasFavorite = app.isLiveFavorite(channel);
+    app.toggleLiveFavorite(channel);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(SnackBar(
+      content: Text(
+          wasFavorite ? '已取消收藏：${channel.name}' : '已收藏：${channel.name}'),
+      duration: const Duration(seconds: 2),
+    ));
   }
 
   Future<void> _refresh(BuildContext context, AppState app) async {
@@ -221,18 +327,67 @@ class _LivePageState extends State<LivePage> {
     // 播放器里要能直接换频道（含跨分组的），所以把全部频道一起传进去，
     // 初始下标按「分组 + 名称」定位。
     final list = app.liveChannels;
+
+    // 切到「第三方应用播放」时不再进内置播放器，直接把地址交给系统播放器。
+    if (app.livePlayExternal) {
+      _openExternally(app, channel);
+      return;
+    }
+
     final index = list.indexWhere(
       (item) => item.group == channel.group && item.name == channel.name,
     );
+    // 收藏页里的频道可能来自别的直播源：当前列表找不到就单独开放，
+    // 否则会把 initialIndex 归 0 播错台。
+    final playable = index < 0
+        ? <LiveChannel>[channel]
+        : (list.isEmpty ? <LiveChannel>[channel] : list);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => LivePlayerPage(
           group: channel.group,
-          channels: list.isEmpty ? <LiveChannel>[channel] : list,
+          channels: playable,
           initialIndex: index < 0 ? 0 : index,
         ),
       ),
     );
+  }
+
+  Future<void> _openExternally(AppState app, LiveChannel channel) async {
+    final url = channel.primaryUrl;
+    if (url.isEmpty) {
+      _toast('这个频道没有可用的播放地址');
+      return;
+    }
+    final status = await ExternalPlayer.open(
+      url,
+      title: channel.name,
+      package: app.externalPlayerPackage.isEmpty
+          ? null
+          : app.externalPlayerPackage,
+    );
+    if (!mounted) return;
+    switch (status) {
+      case 'ok':
+        return;
+      case 'no_player':
+        _toast('已选的外部播放器接不住这个地址，换一个或在设置里清空外部播放器');
+        break;
+      case 'no_app':
+        _toast('设备上没有能播放直播的应用，已留在应用内');
+        break;
+      default:
+        _toast('调起外部播放失败，已留在应用内');
+    }
+  }
+
+  void _toast(String message) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(SnackBar(
+      content: Text(message),
+      duration: const Duration(seconds: 3),
+    ));
   }
 
   void _openSources(BuildContext context) {
@@ -295,6 +450,67 @@ class _SourceStrip extends StatelessWidget {
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 「全部 / 收藏」页头：两个标题用下划线指示当前页，点标题或左右滑动都生效。
+class _TabHeader extends StatelessWidget {
+  const _TabHeader({
+    required this.index,
+    required this.favoriteCount,
+    required this.onSelect,
+  });
+
+  final int index;
+  final int favoriteCount;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    const accent = Color(0xFF4D8DFF);
+    Widget tab(String label, int value) {
+      final active = index == value;
+      return InkWell(
+        onTap: () => onSelect(value),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 7),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: active ? accent : Colors.transparent,
+                width: 2,
+              ),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              color: active ? palette.textPrimary : palette.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      alignment: Alignment.centerLeft,
+      padding: const EdgeInsets.only(left: 6),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: palette.border, width: 0.6)),
+      ),
+      child: Row(
+        children: [
+          tab('全部', 0),
+          tab(
+            favoriteCount > 0 ? '收藏 $favoriteCount' : '收藏',
+            1,
           ),
         ],
       ),
@@ -389,10 +605,17 @@ class _Pill extends StatelessWidget {
 
 /// 频道网格：列数跟着屏宽走，手机 3 列、平板 5~8 列。
 class _ChannelGrid extends StatelessWidget {
-    const _ChannelGrid({required this.channels, required this.onOpen});
+  const _ChannelGrid({
+    required this.channels,
+    required this.onOpen,
+    this.onLongPress,
+    this.isFavorite,
+  });
 
   final List<LiveChannel> channels;
   final ValueChanged<LiveChannel> onOpen;
+  final ValueChanged<LiveChannel>? onLongPress;
+  final bool Function(LiveChannel channel)? isFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -411,12 +634,15 @@ class _ChannelGrid extends StatelessWidget {
           itemCount: channels.length,
           itemBuilder: (context, index) {
             final channel = channels[index];
+            final favorited = isFavorite?.call(channel) ?? false;
             return Material(
               color: palette.surfaceHigh,
               borderRadius: BorderRadius.circular(10),
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: () => onOpen(channel),
+                onLongPress:
+                    onLongPress == null ? null : () => onLongPress!(channel),
                 child: Container(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(10),
@@ -443,6 +669,16 @@ class _ChannelGrid extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (favorited)
+                        Positioned(
+                          left: 5,
+                          top: 3,
+                          child: Icon(
+                            Icons.star_rounded,
+                            size: 11,
+                            color: const Color(0xFF4D8DFF).withValues(alpha: 0.9),
+                          ),
+                        ),
                       if (channel.hasBackup)
                         Positioned(
                           right: 7,

@@ -20,6 +20,9 @@ class LocalStore {
   static const String keyLiveSources = 'live_sources_v1';
   static const String keyLiveChannels = 'live_channels_v1';
 
+  /// 直播频道的收藏（与当前选中的源无关，换源也保留）。
+  static const String keyLiveFavorites = 'live_favorites_v1';
+
   /// drpy（type:3）站点：名字 + 规则 js 地址。
   static const String keyDrpySites = 'drpy_sites_v1';
 

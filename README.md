@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.42.2+4202`
+- 版本：`0.43.0+4300`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -135,11 +135,13 @@ tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 - 同名频道的多线路自动合并（一个频道一张卡片，标「N 路」），播放前先探测这些地址，死链直接跳过，播放失败或 12 秒没出画面自动换下一条线路
 - 导入 TVBox 订阅源时自动识别配置里的 `lives`，提示里会写「另识别 N 个直播源」，不用再手动填一遍
 - 直播源管理：从链接添加（自动填入剪贴板里的地址）、粘贴配置文本、单独刷新、启停、删除；解析结果缓存到本地，冷启动直接出频道
+- 直播页顶部是「全部 / 收藏」两页，点标题或左右滑动内容区都能切；长按频道即收藏（卡片左上角出星标），换直播源、清数据前收藏都在
+- 直播页右上角有播放方式按钮（显示器 / 外跳图标）：切换「应用内播放」与「跳第三方应用播放」，选择会记住，外跳时用设置里指定的外部播放器，没指定就弹系统选择器
 - 兼容中文域名（`www.饭太硬.cc` 这类自动转 punycode）与按 UA 分发的配置站；TVBox 加密配置（前置 `//` 注释也能正确解密）
 - 兼容「图片伪装配置」：服务器以 `image/x-ms-bmp` 返回一张 JPEG，真正的 TVBox 配置藏在文件尾的 `<前缀>**<base64>` 里，会自动解出来再解析
 - 配置里的 `//` 注释和尾逗号会先宽容化再 `jsonDecode`，不会因为一处注释整份失败
 - 只支持苹果CMS采集接口 + drpy JS 站点；`csp_*` 这类需要 Java jar 的站点仍会跳过
-- **JS 站点（type:3 / drpy）已经接入**：导入 TVBox 配置时，凡是 `ext` 指向规则 `.js` 的站点会收进「JS 站点」，订阅源管理右上角的扩展图标进入，点开即可浏览分类、片单、详情和播放
+- **JS 站点（type:3 / drpy）降级为实验功能**：不再出现在订阅源页，改到 设置 → 实验室 的「JS 站点（实验）」入口；只收 `ext` 指向规则 `.js` 的站点，`csp_*`（要 Java jar）与采集站的 `/api.php/provide/vod/`、`.json` 地址一律跳过
 - JS 站点页右上角有搜索按钮，按站点自己的 `search` 规则搜片（首页的全局搜索仍只查苹果CMS源）
 - 引擎侧：`flutter_js`（安卓 QuickJS）跑在内层 isolate，`req/log/local/pdfh/pdfa/pd` 全部由宿主注入；`req` 返回 `{content,headers,code}`、`request()` 返回正文，和 TVBox 的约定一致
 - drpy 的 12 个依赖（drpy2 / cheerio / crypto-js / node-rsa / pako / 模板 / gbk / json5 / jinja / uri / sortName / lf_live）全部内置在 `assets/js/`，离线加载，不再依赖 GitHub 可达性

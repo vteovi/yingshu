@@ -7,6 +7,7 @@ import '../core/constants.dart';
 import '../core/external_player.dart';
 import '../core/file_export.dart';
 import '../state/app_state.dart';
+import 'js_sites_page.dart';
 import 'lan_sync_page.dart';
 import 'sources_page.dart';
 import 'spider_debug_page.dart';
@@ -448,6 +449,23 @@ class SettingsPage extends StatelessWidget {
           _SectionTitle('实验室'),
           _Card(
             children: [
+              ListTile(
+                leading: const Icon(Icons.extension_outlined),
+                title: const Text('JS 站点（实验）'),
+                subtitle: Text(
+                  '实验功能：配置里 ext 是 .js 的 drpy 站点，可在这里浏览和播放'
+                  '${app.drpySiteCount > 0 ? ' · 已收 ${app.drpySiteCount} 个' : ''}',
+                  style: TextStyle(
+                      fontSize: 11.5, color: context.palette.textFaint),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => JsSitesPage(state: app),
+                  ),
+                ),
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
               ListTile(
                 leading: const Icon(Icons.bug_report_outlined),
                 title: const Text('JS 爬虫自检'),

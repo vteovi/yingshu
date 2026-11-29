@@ -223,6 +223,13 @@ class AppState extends ChangeNotifier {
   int _liveTotal = 0;
   String? _liveError;
 
+  /// 直播收藏（独立存储，和当前选中的源无关）。
+  final List<LiveChannel> _liveFavorites = [];
+  final Set<String> _liveFavoriteKeys = <String>{};
+
+  /// true = 直播交给第三方应用播放；false = 应用内播放（默认）。
+  bool _livePlayExternal = false;
+
   CmsApi get api => _api;
   String get userAgent => _userAgent;
   bool get autoPlayNext => _autoPlayNext;
@@ -277,6 +284,54 @@ class AppState extends ChangeNotifier {
       .toList(growable: false);
 
   List<String> get liveGroups => activeLiveBundle.groupNames;
+
+  /// 收藏的直播频道（独立于当前源：换了源也还留着，方便固定看几个台）。
+  List<LiveChannel> get liveFavorites =>
+      List<LiveChannel>.unmodifiable(_liveFavorites);
+
+  bool isLiveFavorite(LiveChannel channel) =>
+      _liveFavoriteKeys.contains(_liveFavoriteKey(channel));
+
+  static String _liveFavoriteKey(LiveChannel channel) =>
+      '${channel.group}\u0000${channel.name.toLowerCase()}';
+
+  Future<void> toggleLiveFavorite(LiveChannel channel) async {
+    final key = _liveFavoriteKey(channel);
+    if (_liveFavoriteKeys.remove(key)) {
+      _liveFavorites.removeWhere(
+          (item) => _liveFavoriteKey(item) == key);
+    } else {
+      _liveFavoriteKeys.add(key);
+      _liveFavorites.add(channel);
+    }
+    await _persistLiveFavorites();
+    notifyListeners();
+  }
+
+  Future<void> clearLiveFavorites() async {
+    if (_liveFavorites.isEmpty) return;
+    _liveFavorites.clear();
+    _liveFavoriteKeys.clear();
+    await _persistLiveFavorites();
+    notifyListeners();
+  }
+
+  Future<void> _persistLiveFavorites() {
+    return _store.writeList(
+      LocalStore.keyLiveFavorites,
+      _liveFavorites.map((item) => item.toJson()).toList(growable: false),
+    );
+  }
+
+  /// 直播是否交给第三方应用播放（默认在应用内播）。
+  bool get livePlayExternal => _livePlayExternal;
+
+  Future<void> setLivePlayExternal(bool value) async {
+    if (_livePlayExternal == value) return;
+    _livePlayExternal = value;
+    await _persistSettings();
+    notifyListeners();
+  }
 
   /// 兼容旧调用：横向卡片 = 海报样式选了「横向」
   bool get landscapeCard => _posterMode == PosterMode.landscape;
@@ -416,6 +471,12 @@ class AppState extends ChangeNotifier {
         _liveChannelCache[entry.key] = LiveBundle(channels: channels);
       }
     }
+    for (final map in _store.readList(LocalStore.keyLiveFavorites)) {
+      final channel = LiveChannel.fromJson(map);
+      if (channel.name.isEmpty) continue;
+      final key = _liveFavoriteKey(channel);
+      if (_liveFavoriteKeys.add(key)) _liveFavorites.add(channel);
+    }
 
     final settings = _store.readMap(LocalStore.keySettings);
     _userAgent = (settings['userAgent'] ?? '').toString().trim();
@@ -452,6 +513,7 @@ class AppState extends ChangeNotifier {
         (settings['externalPlayerPackage'] ?? '').toString().trim();
     _externalPlayerLabel =
         (settings['externalPlayerLabel'] ?? '').toString().trim();
+    _livePlayExternal = settings['livePlayExternal'] == true;
     // 新设置只有 posterMode 一个键；老版本存档里是
     // posterLayout(规整/原始比例) + landscapeCard(开关)，这里做一次迁移
     if (settings.containsKey('posterMode')) {
@@ -1233,6 +1295,8 @@ class AppState extends ChangeNotifier {
       'searchHistory': _searchHistory,
       'liveSources':
           _liveSources.map((source) => source.toJson()).toList(growable: false),
+      'liveFavorites':
+          _liveFavorites.map((item) => item.toJson()).toList(growable: false),
       'settings': _settingsMap(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
@@ -1274,7 +1338,16 @@ class AppState extends ChangeNotifier {
     final settings = map['settings'] is Map
         ? Map<String, dynamic>.from(map['settings'] as Map)
         : const <String, dynamic>{};
+    final liveFavorites = _asMapList(map['liveFavorites']);
 
+    if (sources.isEmpty &&
+        favorites.isEmpty &&
+        history.isEmpty &&
+        keywords.isEmpty &&
+        liveSources.isEmpty &&
+        settings.isEmpty) {
+      throw const FormatException('这个文件里没有可恢复的数据');
+    }
     if (sources.isEmpty &&
         favorites.isEmpty &&
         history.isEmpty &&
@@ -1312,6 +1385,22 @@ class AppState extends ChangeNotifier {
       addedLiveSources++;
     }
     if (addedLiveSources > 0) await _persistLiveSources();
+
+    // 直播收藏也只增不覆盖，按「分组 + 频道名」去重
+    var addedLiveFavorites = 0;
+    for (final item in liveFavorites) {
+      final channel = LiveChannel.fromJson(item);
+      if (channel.name.isEmpty) continue;
+      final key = _liveFavoriteKey(channel);
+      if (_liveFavoriteKeys.add(key)) {
+        _liveFavorites.add(channel);
+        addedLiveFavorites++;
+      }
+    }
+    if (addedLiveFavorites > 0) {
+      await _persistLiveFavorites();
+      notifyListeners();
+    }
 
     if (settings.isNotEmpty) {
       final ua = (settings['userAgent'] ?? '').toString().trim();
@@ -1373,6 +1462,10 @@ class AppState extends ChangeNotifier {
             (settings['externalPlayerPackage'] ?? '').toString().trim();
         _externalPlayerLabel =
             (settings['externalPlayerLabel'] ?? '').toString().trim();
+        appliedSettings++;
+      }
+      if (settings['livePlayExternal'] is bool) {
+        _livePlayExternal = settings['livePlayExternal'] as bool;
         appliedSettings++;
       }
     }
@@ -1779,6 +1872,7 @@ class AppState extends ChangeNotifier {
         'autoLoadMore': _autoLoadMore,
         'externalPlayerPackage': _externalPlayerPackage,
         'externalPlayerLabel': _externalPlayerLabel,
+        'livePlayExternal': _livePlayExternal,
         // 一次性迁移标记：见 init() 里对 showViewSwitch 默认值的处理
         'viewSwitchDefaultFixed': true,
       };
