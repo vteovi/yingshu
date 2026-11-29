@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.42.1+4201`
+- 版本：`0.42.2+4202`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -140,6 +140,7 @@ tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 - 配置里的 `//` 注释和尾逗号会先宽容化再 `jsonDecode`，不会因为一处注释整份失败
 - 只支持苹果CMS采集接口 + drpy JS 站点；`csp_*` 这类需要 Java jar 的站点仍会跳过
 - **JS 站点（type:3 / drpy）已经接入**：导入 TVBox 配置时，凡是 `ext` 指向规则 `.js` 的站点会收进「JS 站点」，订阅源管理右上角的扩展图标进入，点开即可浏览分类、片单、详情和播放
+- JS 站点页右上角有搜索按钮，按站点自己的 `search` 规则搜片（首页的全局搜索仍只查苹果CMS源）
 - 引擎侧：`flutter_js`（安卓 QuickJS）跑在内层 isolate，`req/log/local/pdfh/pdfa/pd` 全部由宿主注入；`req` 返回 `{content,headers,code}`、`request()` 返回正文，和 TVBox 的约定一致
 - drpy 的 12 个依赖（drpy2 / cheerio / crypto-js / node-rsa / pako / 模板 / gbk / json5 / jinja / uri / sortName / lf_live）全部内置在 `assets/js/`，离线加载，不再依赖 GitHub 可达性
 - 设置 → 实验室里有「JS 爬虫自检」：验证引擎、内置脚本、以及 88看球 这类站点能否真抓到片单（自检只作诊断，日常用「JS 站点」页）

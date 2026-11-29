@@ -122,10 +122,11 @@ void _entry(List<dynamic> args) {
         final ruleUrl = 'https://ghproxy.net/https://raw.githubusercontent.com/'
             'fantaiying7/EXT/refs/heads/main/${Uri.encodeComponent(fileName)}';
         log('   ── $fileName');
-        final ruleInfo = spider.loadRuleSource(ruleUrl);
-        log('     规则：$ruleInfo');
-        if (ruleInfo.startsWith('规则') || ruleInfo.isEmpty) continue;
+        final rule = spider.loadRuleSource(ruleUrl);
+        log('     规则：${rule.ok ? rule.info : '✗ ${rule.error}'}');
+        if (!rule.ok) continue;
         log('     init → ${spider.eval("(function(){try{"
+            "if(typeof globalThis.init!=='function') return 'ERR 没有 init';"
             "globalThis.init(globalThis.__rule);return 'ok';"
             "}catch(e){return 'ERR '+e.message;}})()")}');
         log('     home → ${spider.eval("(function(){try{"

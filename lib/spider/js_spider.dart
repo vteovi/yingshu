@@ -658,17 +658,36 @@ class JsSpider {
 
   /// 直接把站点规则 js（`var rule = {...}`）当全局脚本求值，
   /// 这样即使 drpy 的 init 内部 eval 失败，也能看到规则本身是否正常。
-  String loadRuleSource(String url) {
-    if (_disposed) return 'engine disposed';
-    final source = _syncRequest(url, null);
-    if (source.isEmpty) return '规则下载为空：$url';
+  RuleLoadResult loadRuleSource(String url) {
+    if (_disposed) return const RuleLoadResult(false, '', 'engine disposed');
+    final source = _syncRequest(url, null).trim();
+    if (source.isEmpty) {
+      return const RuleLoadResult(false, '', '规则下载为空（地址 404 / 被墙 / 需要更多请求头）');
+    }
+    // 先粗判一下：drpy 规则一定有 `rule` 对象；只剩 JSON / HTML / 空壳的
+    // 那种是 csp 站点的 json 规则或采集接口，喂给 JS 引擎只会报 not a function。
+    final lower = source.toLowerCase();
+    final looksRule = lower.contains('rule') &&
+        (RegExp(r'(var|let|const)\s+rule\s*=').hasMatch(source) ||
+            RegExp(r'rule\s*=\s*\{').hasMatch(source));
+    if (!looksRule) {
+      final head = source.length > 60 ? '${source.substring(0, 60)}…' : source;
+      return RuleLoadResult(false, '', '这不是 drpy 规则脚本（开头是「$head」）');
+    }
     final result = _runtime.evaluate(
       '$source\n;globalThis.__rule = rule;'
-      '"title=" + (rule.title || "") + " host=" + (rule.host || "");',
+      '(rule && typeof rule === "object")'
+      ' ? ("title=" + (rule.title || "") + " host=" + (rule.host || "")) : "ERR 规则里没有 rule 对象";',
       name: '<rule>',
     );
-    if (result.isError) return '规则求值失败：${result.stringResult}';
-    return result.stringResult;
+    if (result.isError) {
+      return RuleLoadResult(false, '', '规则求值失败：${result.stringResult}');
+    }
+    final text = result.stringResult;
+    if (text.startsWith('ERR')) {
+      return RuleLoadResult(false, '', text.replaceFirst('ERR ', ''));
+    }
+    return RuleLoadResult(true, text, '');
   }
 
   void dispose() {
@@ -680,4 +699,14 @@ class JsSpider {
       debugPrint('JS runtime dispose failed: $error');
     }
   }
+}
+
+/// `loadRuleSource` 的结果：成功时 `info` 是 `title=… host=…`，
+/// 失败时 `error` 是给用户看的原因（比原先只回一个字符串更清楚）。
+class RuleLoadResult {
+  const RuleLoadResult(this.ok, this.info, this.error);
+
+  final bool ok;
+  final String info;
+  final String error;
 }

@@ -46,11 +46,11 @@ class JsSitesPage extends StatelessWidget {
         ],
       ),
       body: sites.isEmpty
-          ? EmptyView(
+          ? const EmptyView(
               icon: Icons.extension_outlined,
               title: '还没有 JS 站点',
               subtitle: '在订阅管理里导入 TVBox 配置，带规则脚本（ext 是 .js 地址）的 '
-                  'type:3 站点会自动收进来。',
+                  'type:3 站点会自动收进来；csp_* 站点要 Java 插件，这类跑不了。',
             )
           : ListView.separated(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
@@ -163,6 +163,7 @@ class _JsBrowsePageState extends State<JsBrowsePage> {
   final List<VodItem> _items = <VodItem>[];
   bool _busy = false;
   String? _tip;
+  String? _lastKeyword;
 
   @override
   void dispose() {
@@ -241,31 +242,114 @@ class _JsBrowsePageState extends State<JsBrowsePage> {
       setState(() => _tip = '拉取片单失败：${result['error']}');
       return;
     }
-    final data = result['data'];
-    final items = <VodItem>[];
-    if (data is Map) {
-      final list = data['list'];
-      if (list is List) {
-        for (final raw in list) {
-          if (raw is! Map) continue;
-          final id = (raw['vod_id'] ?? '').toString();
-          if (id.isEmpty || id == 'no_data') continue;
-          items.add(VodItem(
-            vodId: id,
-            name: (raw['vod_name'] ?? '').toString().trim().replaceAll(RegExp(r'\s+'), ' '),
-            pic: (raw['vod_pic'] ?? '').toString(),
-            remarks: (raw['vod_remarks'] ?? '').toString(),
-          ));
-        }
-      }
-    }
     setState(() => _items
       ..clear()
-      ..addAll(items));
+      ..addAll(_itemsFrom(result['data'])));
   }
 
-  Future<void> _openDetail(VodItem item) async {
-    final runner = await _ensureRunner();
+  /// drpy 的 home / category / detail / search 都返回 `{list: [...]}`。
+  List<VodItem> _itemsFrom(Object? data) {
+    final items = <VodItem>[];
+    if (data is! Map) return items;
+    final list = data['list'];
+    if (list is! List) return items;
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final id = (raw['vod_id'] ?? '').toString();
+      if (id.isEmpty || id == 'no_data') continue;
+      items.add(VodItem(
+        vodId: id,
+        name: (raw['vod_name'] ?? '').toString().trim().replaceAll(RegExp(r'\s+'), ' '),
+        pic: (raw['vod_pic'] ?? '').toString(),
+        remarks: (raw['vod_remarks'] ?? '').toString(),
+      ));
+    }
+    return items;
+  }
+
+  Future<void> _askSearch() async {
+    final palette = context.palette;
+    final keyword = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: palette.surface,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final controller = TextEditingController(text: _lastKeyword ?? '');
+        return Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(sheetContext).viewInsets.bottom),
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      autofocus: true,
+                      style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                      cursorColor: palette.textSecondary,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '在这个站点里搜片名',
+                        hintStyle: TextStyle(color: palette.textFaint, fontSize: 13),
+                        enabledBorder: UnderlineInputBorder(
+                          borderSide: BorderSide(color: palette.border),
+                        ),
+                        focusedBorder: UnderlineInputBorder(
+                          borderSide: BorderSide(color: palette.textSecondary),
+                        ),
+                      ),
+                      onSubmitted: (value) => Navigator.of(sheetContext).pop(value),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(controller.text),
+                    child: const Text('搜索'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    final text = keyword?.trim() ?? '';
+    if (text.isEmpty) return;
+    await _search(text);
+  }
+
+  Future<void> _search(String keyword) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _tip = null;
+      _currentTid = null;
+    });
+    try {
+      final runner = await _ensureRunner();
+      final result = await runner.search(widget.site.ruleUrl, keyword);
+      if (!mounted) return;
+      if (result['ok'] != true) {
+        setState(() => _tip = '搜索失败：${result['error']}');
+        return;
+      }
+      final items = _itemsFrom(result['data']);
+      setState(() {
+        _lastKeyword = keyword;
+        _items
+          ..clear()
+          ..addAll(items);
+        _tip = items.isEmpty ? '没搜到「$keyword」' : '「$keyword」共 ${items.length} 条';
+      });
+    } catch (error) {
+      if (mounted) setState(() => _tip = '搜索失败：$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openDetail(VodItem item) async {    final runner = await _ensureRunner();
     final result = await runner.detail(widget.site.ruleUrl, item.vodId);
     if (!mounted) return;
     if (result['ok'] != true) {
@@ -356,6 +440,13 @@ class _JsBrowsePageState extends State<JsBrowsePage> {
           widget.site.name,
           style: TextStyle(color: palette.textPrimary, fontSize: 17, fontWeight: FontWeight.w600),
         ),
+        actions: [
+          IconButton(
+            tooltip: '在这个站点里搜索',
+            onPressed: _busy ? null : _askSearch,
+            icon: Icon(Icons.search_rounded, color: palette.textSecondary),
+          ),
+        ],
       ),
       body: !_busy && _categories.isEmpty && _items.isEmpty
           ? Center(

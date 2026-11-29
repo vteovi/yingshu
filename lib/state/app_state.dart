@@ -386,9 +386,19 @@ class AppState extends ChangeNotifier {
       }
     }
     final liveChannelsRaw = _store.readMap(LocalStore.keyLiveChannels);
+    var droppedDrpy = false;
     for (final map in _store.readList(LocalStore.keyDrpySites)) {
       final site = DrpySite.fromJson(map);
-      if (site.ruleUrl.isNotEmpty) _drpySites.add(site);
+      // 0.42.2：早先的收集条件太宽，把一堆 csp 站点的 json/采集地址也收进来了，
+      // 这些地址跑不了，读到就顺手剔掉。
+      if (site.ruleUrl.isEmpty || !looksLikeDrpyRuleUrl(site.ruleUrl)) {
+        droppedDrpy = true;
+        continue;
+      }
+      _drpySites.add(site);
+    }
+    if (droppedDrpy) {
+      _persistDrpySites();
     }
     for (final entry in liveChannelsRaw.entries) {
       final list = entry.value;

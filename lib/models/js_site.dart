@@ -21,3 +21,19 @@ class DrpySite {
         ruleUrl: (json['ext'] ?? '').toString(),
       );
 }
+
+/// 规则地址是不是「drpy 规则脚本」。
+///
+/// drpy 的 `ext` 一定指向一份 `.js` 规则文件；TVBox 配置里大量 `csp_*` 站点的
+/// `ext` 也是 http 地址，但那是 JSON 规则（`/json/rule/xxx.json`）、采集接口
+/// （`/api.php/provide/vod/`）或一段密文，喂给 JS 引擎只会得到
+/// `not a function` 之类的报错。所以这里按后缀先筛一遍。
+bool looksLikeDrpyRuleUrl(String url) {
+  final text = url.trim();
+  if (text.isEmpty) return false;
+  final uri = Uri.tryParse(text);
+  final path = (uri?.path ?? text).toLowerCase();
+  if (path.endsWith('.js')) return true;
+  // 少数规则地址不带 .js（比如 GitHub raw 的短链），仍然拦掉明显的非脚本后缀
+  return false;
+}

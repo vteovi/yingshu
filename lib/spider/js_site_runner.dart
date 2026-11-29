@@ -115,6 +115,12 @@ class JsSiteRunner {
     return _call('detail', <dynamic>[vodId]);
   }
 
+  Future<Map<String, dynamic>> search(String ruleUrl, String keyword) async {
+    final prep = await prepare(ruleUrl);
+    if (prep['ok'] != true) return prep;
+    return _call('search', <dynamic>[keyword]);
+  }
+
   Future<Map<String, dynamic>> play(
     String ruleUrl,
     String flag,
@@ -189,14 +195,21 @@ Future<void> _entry(List<dynamic> args) async {
       switch (method) {
         case 'init':
           final ruleUrl = callArgs[0] as String;
-          final info = spider.loadRuleSource(ruleUrl);
-          logLine('规则：$info');
+          final rule = spider.loadRuleSource(ruleUrl);
+          if (!rule.ok) {
+            answer = fail(rule.error);
+            break;
+          }
+          logLine('规则：${rule.info}');
           final initResult = spider.eval(
-            "(function(){try{globalThis.init(globalThis.__rule);return 'ok';}"
-            "catch(e){return 'ERR '+e.message;}})()",
+            "(function(){"
+            "if(typeof globalThis.init!=='function')"
+            "return 'ERR 这个脚本没有导出 init（不是 drpy 规则）';"
+            "try{globalThis.init(globalThis.__rule);return 'ok';}"
+            "catch(e){return 'ERR '+(e&&e.message?e.message:String(e));}})()",
           );
           answer = initResult.startsWith('ok')
-              ? ok(info)
+              ? ok(rule.info)
               : fail('init 失败：$initResult');
           break;
         case 'home':
@@ -223,6 +236,17 @@ Future<void> _entry(List<dynamic> args) async {
             "(function(){try{var r=globalThis.detail($vodId);"
             "if(typeof r==='string')r=JSON.parse(r);"
             "return JSON.stringify(r);}catch(e){return JSON.stringify({__error:e.message});}})()",
+          );
+          answer = _unwrap(raw);
+          break;
+        case 'search':
+          final keyword = jsonEncode(callArgs[0] as String);
+          final raw = jsonResult(
+            "(function(){try{"
+            "if(typeof globalThis.search!=='function')return JSON.stringify({__error:'这个站点不支持搜索'});"
+            "var r=globalThis.search($keyword,false,1);"
+            "if(typeof r==='string')r=JSON.parse(r);"
+            "return JSON.stringify(r||{});}catch(e){return JSON.stringify({__error:e.message});}})()",
           );
           answer = _unwrap(raw);
           break;

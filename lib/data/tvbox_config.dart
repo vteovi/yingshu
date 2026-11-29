@@ -128,7 +128,14 @@ List<DrpySite> _collectDrpySites(List<dynamic> sites) {
         api.contains('drpy') ||
         api.endsWith('.js');
     if (!looksDrpy) continue;
+    // `csp_*`（含 csp_WebRule / csp_MacCmsApi / csp_Douban…）是 Java 插件，
+    // ext 往往是 json 规则或采集接口，不是能跑的 drpy 规则。
+    if (api.startsWith('csp_')) continue;
     if (!ext.startsWith('http')) continue;
+    // ext 必须是 .js 规则脚本：iqinu 那种配置里 77 个 csp 站点的 ext 全是
+    // `/json/xxx.json`、`/api.php/provide/vod/`、密文，喂给 JS 引擎只会报
+    // `init 失败：ERR not a function`。
+    if (!looksLikeDrpyRuleUrl(ext)) continue;
     final name = (item['name'] ?? '').toString().trim();
     out.add(DrpySite(
       name: name.isEmpty ? '未命名 JS 站点' : name,
