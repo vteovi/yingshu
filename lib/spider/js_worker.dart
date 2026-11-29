@@ -68,7 +68,12 @@ void _entry(List<dynamic> args) {
   JsSpider? spider;
   try {
     log('① 创建 QuickJS 运行时（后台 isolate，不卡界面）…');
-    spider = JsSpider(proxyPort: proxyPort);
+    final moduleBase = drpyUrl.substring(0, drpyUrl.lastIndexOf('/') + 1);
+    spider = JsSpider(
+      proxyPort: proxyPort,
+      moduleBaseUrl: moduleBase,
+      assetBaseUrl: '${moduleBase}js/lib/',
+    );
     log('② 基础求值：1+1 = ${spider.eval('1+1')}');
     log('   JSON：${spider.eval('JSON.stringify({ok:true})')}');
 
@@ -76,6 +81,7 @@ void _entry(List<dynamic> args) {
     final length =
         spider.eval("String(req('http://www.xn--sss604efuw.cc/tv').length)");
     log('   req 返回长度：$length');
+    log('   前 40 字符：${spider.eval(r"JSON.stringify(req('http://www.xn--sss604efuw.cc/tv').slice(0,40))")}');
 
     log('④ 用同一套 req 下载 drpy2.min.js（https 走本地代理）…');
     final script = spider.eval("req('$drpyUrl')");
@@ -83,8 +89,8 @@ void _entry(List<dynamic> args) {
     if (script.isEmpty || script.startsWith('ERROR:') || script.length < 1000) {
       log('✗ 脚本没拿到，后面的检查跳过');
     } else {
-      log('⑤ 加载脚本…');
-      spider.loadScript(script);
+      log('⑤ 以 ES 模块方式加载 drpy2.min.js（它全是 import，普通 eval 跑不了）…');
+      log('   ${spider.loadModule(script, name: 'drpy2.min.js')}');
       for (final name in <String>['init', 'home', 'category', 'detail', 'play', 'search']) {
         log('   typeof $name = ${spider.eval('typeof $name')}');
       }
@@ -92,13 +98,13 @@ void _entry(List<dynamic> args) {
 
     if (spider.requestedUrls.isNotEmpty) {
       log('⑥ 脚本请求过的地址：');
-      for (final url in spider.requestedUrls.take(10)) {
+      for (final url in spider.requestedUrls.take(12)) {
         log('   · $url');
       }
     }
     if (spider.logs.isNotEmpty) {
       log('⑦ 脚本日志：');
-      for (final line in spider.logs.take(10)) {
+      for (final line in spider.logs.take(16)) {
         log('   · $line');
       }
     }

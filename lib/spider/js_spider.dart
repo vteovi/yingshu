@@ -13,8 +13,16 @@ import 'package:flutter_js/quickjs/quickjs_runtime2.dart';
 /// - `req` 走本地同步代理 `SyncProxyServer`：JS 侧用阻塞 socket，
 ///   代理侧用 `HttpClient` 真正发请求，于是 https 也能用。
 class JsSpider {
-  JsSpider({required this.proxyPort, this.userAgent = 'okhttp/3.15'}) {
-    _runtime = getJavascriptRuntime(xhr: false);
+  JsSpider({
+    required this.proxyPort,
+    this.userAgent = 'okhttp/3.15',
+    this.moduleBaseUrl,
+    this.assetBaseUrl,
+  }) {
+    _runtime = QuickJsRuntime2(
+      moduleHandler: _moduleSource,
+      timeout: 40000,
+    );
     _installHostFunctions();
   }
 
@@ -23,7 +31,15 @@ class JsSpider {
 
   final String userAgent;
 
-  late final JavascriptRuntime _runtime;
+  /// drpy 脚本自身所在目录，用来解析 `./xxx.js`、`../js/xxx.js`。
+  final String? moduleBaseUrl;
+
+  /// 解析 `assets://js/lib/xxx.js` 时替换成的真实地址前缀。
+  final String? assetBaseUrl;
+
+  final Map<String, String> _moduleCache = <String, String>{};
+
+  late final QuickJsRuntime2 _runtime;
 
   /// JS 里调用过 `req` 的地址，自检时用来判断脚本到底想抓什么。
   final List<String> requestedUrls = <String>[];
@@ -33,7 +49,63 @@ class JsSpider {
 
   bool _disposed = false;
 
-  void _installHostFunctions() {
+  /// 解析 drpy 的 `import`：模块名 → 真实 URL → 脚本源码。
+  String _moduleSource(String name) {
+    final cached = _moduleCache[name];
+    if (cached != null) return cached;
+    final url = resolveModule(name);
+    if (url == null) {
+      logs.add('模块找不到：$name');
+      return '';
+    }
+    final source = _syncRequest(url, null);
+    if (source.isEmpty) {
+      logs.add('模块下载为空：$name → $url');
+      return '';
+    }
+    logs.add('模块已加载：$name → $url（${source.length} 字符）');
+    _moduleCache[name] = source;
+    return source;
+  }
+
+  /// 把 `assets://`、`./`、`../` 这类模块名换成真实地址。
+  String? resolveModule(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('assets://')) {
+      final assetBase = assetBaseUrl;
+      if (assetBase == null) return null;
+      var path = trimmed.substring('assets://'.length);
+      // 配置里常见 assets://js/lib/x.js，资产目录只需补齐文件名
+      if (path.contains('/')) path = path.substring(path.lastIndexOf('/') + 1);
+      if (!assetBase.endsWith('/')) return '$assetBase/$path';
+      return '$assetBase$path';
+    }
+    final base = moduleBaseUrl;
+    if (base == null) return null;
+    final normalized = base.endsWith('/') ? base : '$base/';
+    if (trimmed.startsWith('/')) return '$normalized${trimmed.substring(1)}';
+    try {
+      return Uri.parse(normalized).resolve(trimmed).toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 以 ES 模块方式加载脚本（drpy2.min.js 里全是 import，普通 eval 会直接语法错误）。
+  String loadModule(String source, {required String name}) {
+    final result =
+        _runtime.evaluate(source, name: name, evalFlags: JSEvalFlag.MODULE);
+    if (result.isError) {
+      final message = '模块加载失败：$name → ${result.stringResult}';
+      logs.add(message);
+      return message;
+    }
+    return '模块加载完成：$name';
+  }  void _installHostFunctions() {
     // 和包内部装 sendMessage 一样的做法：拿一个 setter 函数，再用它把
     // Dart 闭包装到 globalThis 上（JSInvokable 是同步调用）。
     final setter = _runtime.evaluate('(k, v) => { this[k] = v; }').rawResult;
@@ -117,6 +189,7 @@ class JsSpider {
             final head = latin1.decode(buffer.sublist(0, headerEnd + 4));
             expected = _headerInt(head, 'content-length') ?? 0;
             isBinary = _headerValue(head, 'x-body-binary') == '1';
+            logs.add('代理回应 ${head.split('\r\n').first} · Content-Length=$expected');
           }
         }
         if (headerEnd >= 0 && buffer.length - headerEnd - 4 >= expected) break;
@@ -126,6 +199,9 @@ class JsSpider {
         return null;
       }
       final bodyBytes = buffer.sublist(headerEnd + 4);
+      if (bodyBytes.length != expected) {
+        logs.add('代理返回字节数不符：声明 $expected，实际 ${bodyBytes.length}');
+      }
       if (isBinary) return latin1.decode(bodyBytes, allowInvalid: true);
       return utf8.decode(bodyBytes, allowMalformed: true);
     } finally {
