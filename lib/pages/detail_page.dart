@@ -90,7 +90,7 @@ class _DetailPageState extends State<DetailPage> {
           setState(() => _groupIndex = groupIndex);
           _revealGroupChip(groupIndex);
           final history = app.historyFor(widget.source.id, vod.vodId);
-          _openPlayer(
+          _playOrExternal(
             vod,
             groups[groupIndex],
             episodeIndex,
@@ -100,6 +100,21 @@ class _DetailPageState extends State<DetailPage> {
       }
     }
     return vod;
+  }
+
+  /// 统一的「点了就播」入口：开关在外部播放时交给第三方应用，否则进内置播放页。
+  /// 选集按钮、自动续播、底部主按钮都走这里，避免各处判断不一致。
+  void _playOrExternal(
+    VodItem vod,
+    PlaySourceGroup group,
+    int index, {
+    Duration? startPosition,
+  }) {
+    if (context.read<AppState>().vodPlayExternal) {
+      _openExternal(vod, group, index);
+      return;
+    }
+    _openPlayer(vod, group, index, startPosition: startPosition);
   }
 
   void _openPlayer(
@@ -687,7 +702,7 @@ class _DetailPageState extends State<DetailPage> {
                         label: group.episodes[i].name,
                         highlight: historyEpisodeUrl != null &&
                             group.episodes[i].url == historyEpisodeUrl,
-                        onTap: () => _openPlayer(vod, group, i),
+                        onTap: () => _playOrExternal(vod, group, i),
                       ),
                   ],
                 ),
@@ -740,19 +755,14 @@ class _DetailPageState extends State<DetailPage> {
               child: FilledButton.icon(
                 onPressed: (groups.isEmpty || _openingExternal)
                     ? null
-                    : () => app.vodPlayExternal
-                        ? _openExternal(
-                            vod,
-                            groups[groupIndex],
-                            resumeIndex ?? 0,
-                          )
-                        : _openPlayer(
-                            vod,
-                            groups[groupIndex],
-                            resumeIndex ?? 0,
-                            startPosition:
-                                resumeIndex != null ? history?.position : null,
-                          ),
+                    : () => _playOrExternal(
+                          vod,
+                          groups[groupIndex],
+                          resumeIndex ?? 0,
+                          startPosition: resumeIndex != null
+                              ? history?.position
+                              : null,
+                        ),
                 icon: Icon(app.vodPlayExternal
                     ? Icons.open_in_new_rounded
                     : Icons.play_arrow_rounded),
