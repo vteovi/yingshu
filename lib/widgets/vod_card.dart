@@ -63,22 +63,32 @@ class VodCard extends StatelessWidget {
                       right: 0,
                       bottom: 0,
                       child: Container(
-                        padding: const EdgeInsets.fromLTRB(8, 14, 8, 6),
+                        padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
                         decoration: const BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Colors.transparent, Color(0xCC000000)],
+                            colors: [Colors.transparent, Color(0xE6000000)],
                           ),
                         ),
                         child: Text(
                           vod.remarks,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          // 海报底色不可控（可能是亮色封面），所以这里固定白字 + 描边阴影，
+                          // 不跟着主题走，否则浅色主题下会和画面融为一体看不清。
+                          style: const TextStyle(
                             fontSize: 11,
-                            color: context.palette.textPrimary,
-                            fontWeight: FontWeight.w500,
+                            height: 1.15,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                            shadows: [
+                              Shadow(
+                                color: Color(0xCC000000),
+                                offset: Offset(0, 1),
+                                blurRadius: 3,
+                              ),
+                            ],
                           ),
                         ),
                       ),
