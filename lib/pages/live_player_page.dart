@@ -433,10 +433,13 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     }
   }
 
-  /// 12 秒还没出画面就换线路：有些地址连接不断开，只是永远不吐数据。
+  /// 20 秒还没出画面就换线路：有些地址连接不断开，只是永远不吐数据。
+  ///
+  /// 原来给的是 12 秒，但中转类源（入口 → CDN 多跳）第一个分片经常要十几秒
+  /// 才下完，12 秒会把还能播的线路误判成死链。
   void _startWatchdog(int session) {
     _watchdog?.cancel();
-    _watchdog = Timer(const Duration(seconds: 12), () {
+    _watchdog = Timer(const Duration(seconds: 20), () {
       if (!mounted || session != _session) return;
       if (_started) return;
       _tryNextMirror('启动超时');
