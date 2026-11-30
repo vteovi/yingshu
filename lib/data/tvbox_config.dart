@@ -5,6 +5,7 @@ import '../core/tvbox_crypto.dart';
 import '../models/cms_source.dart';
 import '../models/js_site.dart';
 import '../models/live_channel.dart';
+import 'live_parser.dart';
 
 /// 一次解析的结果：可直接入库的接口源 + 需要再拉一层的 TVBox 订阅地址 + 直播源。
 class SourceBundle {
@@ -228,11 +229,16 @@ List<LiveSource> _collectLiveSources(Map<dynamic, dynamic> config) {
 
   if (inlineChannels.isNotEmpty) {
     final text = jsonEncode(<String, dynamic>{'lives': inlineChannels});
-    refs.add(LiveSource(
-      id: LiveSource.newId() + '_inline',
-      name: '配置内直播',
-      inlineText: text,
-    ));
+    // 先在本地解析一遍：一条频道都解不出来就别建这个源了。
+    // 这种「配置内直播」多半是 csp 站点的接口或相对地址，留着只会在直播页
+    // 多出一个永远空的标签，用户还以为导入坏了。
+    if (parseLiveContent(text).channels.isNotEmpty) {
+      refs.add(LiveSource(
+        id: LiveSource.newId() + '_inline',
+        name: '配置内直播',
+        inlineText: text,
+      ));
+    }
   }
 
   // 同名同地址去重
