@@ -138,6 +138,23 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 切换「应用内播放 / 外部播放」：和直播页那颗开关一样，点一下切模式，
+  /// 状态记在设置里，下次进来还是这个选择。
+  Future<void> _togglePlayMode(AppState app) async {
+    final next = !app.vodPlayExternal;
+    await app.setVodPlayExternal(next);
+    if (!mounted) return;
+    final label = app.externalPlayerLabel.isEmpty ? '第三方播放器' : app.externalPlayerLabel;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(next ? '点「播放」时交给$label' : '点「播放」时在应用内播放'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
   /// 用第三方播放器打开当前选集：先解析出真正的 m3u8/mp4 地址，再交给系统。
   Future<void> _openExternal(
     VodItem vod,
@@ -691,7 +708,8 @@ class _DetailPageState extends State<DetailPage> {
     required bool isFavorite,
     required HistoryItem? history,
   }) {
-    final app = context.read<AppState>();
+    // watch 而不是 read：这颗开关的状态变了要立刻重画图标和主按钮
+    final app = context.watch<AppState>();
     String label = '暂无播放源';
     int? resumeIndex;
 
@@ -720,39 +738,43 @@ class _DetailPageState extends State<DetailPage> {
           children: [
             Expanded(
               child: FilledButton.icon(
-                onPressed: groups.isEmpty
+                onPressed: (groups.isEmpty || _openingExternal)
                     ? null
-                    : () => _openPlayer(
-                          vod,
-                          groups[groupIndex],
-                          resumeIndex ?? 0,
-                          startPosition:
-                              resumeIndex != null ? history?.position : null,
-                        ),
-                icon: const Icon(Icons.play_arrow_rounded),
+                    : () => app.vodPlayExternal
+                        ? _openExternal(
+                            vod,
+                            groups[groupIndex],
+                            resumeIndex ?? 0,
+                          )
+                        : _openPlayer(
+                            vod,
+                            groups[groupIndex],
+                            resumeIndex ?? 0,
+                            startPosition:
+                                resumeIndex != null ? history?.position : null,
+                          ),
+                icon: Icon(app.vodPlayExternal
+                    ? Icons.open_in_new_rounded
+                    : Icons.play_arrow_rounded),
                 label:
                     Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
             ),
             const SizedBox(width: 8),
             IconButton.filledTonal(
-              tooltip: app.externalPlayerPackage.isEmpty
-                  ? '用第三方播放器打开'
-                  : '用 ${app.externalPlayerLabel.isEmpty ? '已选播放器' : app.externalPlayerLabel} 打开',
-              onPressed: (groups.isEmpty || _openingExternal)
-                  ? null
-                  : () => _openExternal(
-                        vod,
-                        groups[groupIndex],
-                        resumeIndex ?? 0,
-                      ),
-              icon: _openingExternal
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.open_in_new_rounded),
+              isSelected: app.vodPlayExternal,
+              style: IconButton.styleFrom(
+                foregroundColor: app.vodPlayExternal
+                    ? const Color(0xFF4D8DFF)
+                    : null,
+              ),
+              tooltip: app.vodPlayExternal
+                  ? '外部播放（点一下回到应用内）'
+                  : '应用内播放（点一下改为外部播放）',
+              onPressed: groups.isEmpty ? null : () => _togglePlayMode(app),
+              icon: Icon(app.vodPlayExternal
+                  ? Icons.open_in_new_rounded
+                  : Icons.smart_display_outlined),
             ),
             const SizedBox(width: 8),
             IconButton.filledTonal(

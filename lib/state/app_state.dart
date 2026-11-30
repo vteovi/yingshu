@@ -230,6 +230,9 @@ class AppState extends ChangeNotifier {
   /// true = 直播交给第三方应用播放；false = 应用内播放（默认）。
   bool _livePlayExternal = false;
 
+  /// true = 点播交给第三方应用播放；false = 应用内播放（默认）。
+  bool _vodPlayExternal = false;
+
   CmsApi get api => _api;
   String get userAgent => _userAgent;
   bool get autoPlayNext => _autoPlayNext;
@@ -398,6 +401,16 @@ class AppState extends ChangeNotifier {
 
   /// 直播是否交给第三方应用播放（默认在应用内播）。
   bool get livePlayExternal => _livePlayExternal;
+
+  /// 点播是否交给第三方应用播放（详情页那个切换开关）。
+  bool get vodPlayExternal => _vodPlayExternal;
+
+  Future<void> setVodPlayExternal(bool value) async {
+    if (_vodPlayExternal == value) return;
+    _vodPlayExternal = value;
+    await _persistSettings();
+    notifyListeners();
+  }
 
   Future<void> setLivePlayExternal(bool value) async {
     if (_livePlayExternal == value) return;
@@ -587,6 +600,7 @@ class AppState extends ChangeNotifier {
     _externalPlayerLabel =
         (settings['externalPlayerLabel'] ?? '').toString().trim();
     _livePlayExternal = settings['livePlayExternal'] == true;
+    _vodPlayExternal = settings['vodPlayExternal'] == true;
     // 新设置只有 posterMode 一个键；老版本存档里是
     // posterLayout(规整/原始比例) + landscapeCard(开关)，这里做一次迁移
     if (settings.containsKey('posterMode')) {
@@ -1537,6 +1551,9 @@ class AppState extends ChangeNotifier {
             (settings['externalPlayerLabel'] ?? '').toString().trim();
         appliedSettings++;
       }
+      if (settings['vodPlayExternal'] is bool) {
+        _vodPlayExternal = settings['vodPlayExternal'] as bool;
+      }
       if (settings['livePlayExternal'] is bool) {
         _livePlayExternal = settings['livePlayExternal'] as bool;
         appliedSettings++;
@@ -1955,6 +1972,7 @@ class AppState extends ChangeNotifier {
         'externalPlayerPackage': _externalPlayerPackage,
         'externalPlayerLabel': _externalPlayerLabel,
         'livePlayExternal': _livePlayExternal,
+        'vodPlayExternal': _vodPlayExternal,
         // 一次性迁移标记：见 init() 里对 showViewSwitch 默认值的处理
         'viewSwitchDefaultFixed': true,
       };

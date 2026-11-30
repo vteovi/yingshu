@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
 
+import '../core/hls_relay.dart';
 import '../core/pip.dart';
 import '../core/screen_wake.dart';
 import '../models/live_channel.dart';
@@ -40,8 +41,32 @@ class LivePlayerPage extends StatefulWidget {
 }
 
 class _LivePlayerPageState extends State<LivePlayerPage> {
-  late final Player _player = Player();
+  late final Player _player = _createPlayer();
   late final VideoController _video = VideoController(_player);
+
+  /// 给 media_kit 加大解复用缓存：不少直播源的分片交付比片长还慢，
+  /// 默认缓存几秒根本撑不住，一抖就断流。
+  Player _createPlayer() {
+    final player = Player(
+      configuration: const PlayerConfiguration(title: 'CineHub 直播'),
+    );
+    try {
+      final platform = player.platform;
+      if (platform is NativePlayer) {
+        platform.setProperty('cache', 'yes').ignore();
+        platform.setProperty('demuxer-readahead-secs', '20').ignore();
+        platform.setProperty('demuxer-max-bytes', '64MiB').ignore();
+        platform.setProperty('demuxer-max-back-bytes', '16MiB').ignore();
+        platform.setProperty('network-timeout', '20').ignore();
+      }
+    } catch (_) {
+      // 属性设不上就按默认来，不影响播放。
+    }
+    return player;
+  }
+
+  /// HLS 清单中转：修正 302 之后的相对分片地址（详见 core/hls_relay.dart）。
+  HlsRelay? _relay;
 
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _hideTimer;
@@ -226,6 +251,8 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _hudTimer?.cancel();
     _watchdog?.cancel();
     _reconnectTimer?.cancel();
+    _relay?.dispose();
+    _relay = null;
     for (final sub in _subs) {
       sub.cancel();
     }
@@ -359,8 +386,21 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     }
 
     try {
+      // m3u8 走本地清单中转：把 302 之后的相对分片地址改写成绝对地址，
+      // 顺带每次刷新时重新走一遍签名链路。直链 / 非 HLS 不动。
+      final previousRelay = _relay;
+      _relay = null;
+      await previousRelay?.dispose();
+      final relay = await HlsRelay.start(target, userAgent: userAgent);
+      if (!mounted || session != _session) {
+        await relay?.dispose();
+        return;
+      }
+      _relay = relay;
+      final playUrl = relay?.playlistUrl ?? target;
       await _player.open(
-        Media(target, httpHeaders: userAgent.isEmpty ? null : {'User-Agent': userAgent}),
+        Media(playUrl,
+            httpHeaders: userAgent.isEmpty ? null : {'User-Agent': userAgent}),
         play: true,
       );
       if (!mounted || session != _session) return;
