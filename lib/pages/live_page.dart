@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/external_player.dart';
@@ -267,7 +268,7 @@ class _LivePageState extends State<LivePage> {
     return _ChannelGrid(
       channels: visible,
       onOpen: (channel) => _openChannel(app, channel),
-      onLongPress: (channel) => _toggleFavorite(app, channel),
+      onLongPress: (channel) => _showChannelActions(app, channel),
       isFavorite: app.isLiveFavorite,
     );
   }
@@ -288,7 +289,7 @@ class _LivePageState extends State<LivePage> {
                   size: 38, color: palette.textFaint),
               const SizedBox(height: 12),
               Text(
-                '还没有收藏的频道\n在频道上长按就能收藏，之后在这里快速打开',
+                '还没有收藏的频道\n在频道上长按可以收藏或复制地址，收藏后会出现在这里',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     color: palette.textSecondary, fontSize: 12.5, height: 1.6),
@@ -301,7 +302,7 @@ class _LivePageState extends State<LivePage> {
     return _ChannelGrid(
       channels: favorites,
       onOpen: (channel) => _openChannel(app, channel),
-      onLongPress: (channel) => _toggleFavorite(app, channel),
+      onLongPress: (channel) => _showChannelActions(app, channel),
       isFavorite: app.isLiveFavorite,
     );
   }
@@ -356,6 +357,93 @@ class _LivePageState extends State<LivePage> {
       content: Text(next ? '直播改由第三方应用播放' : '直播回到应用内播放'),
       duration: const Duration(seconds: 2),
     ));
+  }
+
+  /// 长按频道弹出的操作菜单：收藏 / 取消收藏、复制播放地址。
+  Future<void> _showChannelActions(AppState app, LiveChannel channel) async {
+    final palette = context.palette;
+    final favorite = app.isLiveFavorite(channel);
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: palette.surface,
+      builder: (sheetContext) {
+        final sheetPalette = sheetContext.palette;
+        return SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      channel.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: sheetPalette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      channel.group.isEmpty ? '未分组' : channel.group,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: sheetPalette.textFaint,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _ChannelActionTile(
+                icon: favorite
+                    ? Icons.star_rounded
+                    : Icons.star_border_rounded,
+                iconColor: favorite ? const Color(0xFFF5C451) : null,
+                title: favorite ? '取消收藏' : '收藏',
+                subtitle: favorite ? '从收藏标签里移除' : '加到源标签栏的「收藏」里',
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _toggleFavorite(app, channel);
+                },
+              ),
+              _ChannelActionTile(
+                icon: Icons.copy_all_rounded,
+                title: '复制播放地址',
+                subtitle: channel.primaryUrl.isEmpty
+                    ? '这个频道没有可用地址'
+                    : channel.primaryUrl,
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _copyChannelUrl(channel);
+                },
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _copyChannelUrl(LiveChannel channel) async {
+    final url = channel.primaryUrl.trim();
+    if (url.isEmpty) {
+      _toast('这个频道没有可用的播放地址');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    _toast(channel.hasBackup
+        ? '已复制主线路地址（另有 ${channel.urls.length - 1} 条备用线路）'
+        : '已复制播放地址');
   }
 
   void _toggleFavorite(AppState app, LiveChannel channel) {
@@ -659,6 +747,73 @@ class _Pill extends StatelessWidget {
               fontSize: fontSize,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               color: selected ? accent : palette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 长按菜单里的一行操作：图标 + 标题 + 一行说明。
+class _ChannelActionTile extends StatelessWidget {
+  const _ChannelActionTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.iconColor,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final Color? iconColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 3, 10, 3),
+      child: Material(
+        color: palette.background,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: iconColor ?? palette.textSecondary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: palette.textFaint,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
