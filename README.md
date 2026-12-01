@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.45.1+4501`
+- 版本：`0.45.2+4502`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -123,6 +123,7 @@ tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 **播放**
 - 完整解析 `vod_play_from` / `vod_play_url`，支持多线路切换、上百集选集
 - 片头广告自动跳过：识别 m3u8 里用 `#EXT-X-DISCONTINUITY` 拼在正片前的广告段，按其累计时长直接 seek 到正片（设置里可关）；中途断流被误判「播完」时自动从断点续播两次，不再直接跳下一集
+- 画面比例跟随真实分辨率：`video_player` 只在第一帧上报一次宽高，同一路 m3u8 里「16:9 片头广告 + 9:16 正片」这种中途换源的，正片会被按广告比例拉伸。现在播放内核把 ExoPlayer 的 `onVideoSizeChanged` 通过侧信道 `com.zy.player/video_size_events` 实时推给 Dart（`core/video_size_watcher.dart`），换源后立刻按新尺寸重排画面，「跟随视频」方向模式下屏幕方向也跟着改
 - 手势：单击显隐控件、双击左/右半屏 ±10 秒、进度条拖动
 - 倍速 0.5×–2×、上一集/下一集、全屏（横屏 + 沉浸式）、底部选集面板
 - 每 5 秒记录进度，退出/切集落盘；历史页一键续播

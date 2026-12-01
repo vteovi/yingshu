@@ -14,6 +14,7 @@ import '../core/pip.dart';
 import '../core/play_resolver.dart';
 import '../core/screen_wake.dart';
 import '../core/speed_meter.dart';
+import '../core/video_size_watcher.dart';
 import '../models/episode.dart';
 import '../state/app_state.dart';
 import '../theme/app_palette.dart';
@@ -117,6 +118,15 @@ class _PlayerPageState extends State<PlayerPage> {
   double? _aspectOverride;
   String _aspectLabel = '自适应';
 
+  /// 播放内核当前真实画面尺寸。
+  ///
+  /// `video_player` 只上报第一帧的宽高，同一个播放器里分辨率变了不会更新，
+  /// 所以「16:9 片头广告接 9:16 正片」这类源会一直按广告比例布局、把正片拉横。
+  /// 这里换成双通道：初帧比例做兜底，Android 侧 ExoPlayer 的
+  /// `onVideoSizeChanged` 推送过来后以真实尺寸为准（见 core/video_size_watcher.dart）。
+  Size? _liveSize;
+  StreamSubscription<VideoSizeUpdate>? _liveSizeSub;
+
   // ---------------------------------------------------------------- 画中画
   bool _pipSupported = false;
   bool _inPip = false;
@@ -163,6 +173,17 @@ class _PlayerPageState extends State<PlayerPage> {
   Duration get _position => _value.position;
   Duration get _duration => _value.duration;
   bool get _playing => _value.isPlaying;
+
+  /// 当前画面应有的宽高比：优先用播放内核推送的真实尺寸（分辨率切换后会自动更新），
+  /// 取不到时退回初帧比例。
+  double get _naturalAspect {
+    final live = _liveSize;
+    if (live != null && live.width > 0 && live.height > 0) {
+      return live.aspectRatio;
+    }
+    final ratio = _value.aspectRatio;
+    return ratio > 0 ? ratio : 16 / 9;
+  }
 
   // ------------------------------------------------------------------ 全屏
 
@@ -254,6 +275,8 @@ class _PlayerPageState extends State<PlayerPage> {
       _error = null;
       _completedOnce = false;
       _buffering = true;
+      // 换集/换线路：真实画面尺寸作废，等新播放器报上来
+      _liveSize = null;
     });
 
     // 网页播放页 → 抓页面里的 m3u8；直链 / m3u8 原样返回。
@@ -302,6 +325,7 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       await controller.initialize();
       if (!mounted || session != _session) return;
+      _watchVideoSize(controller, session);
       await controller.setPlaybackSpeed(_rate);
       if (seekTo != null && seekTo > const Duration(seconds: 3)) {
         await controller.seekTo(seekTo);
@@ -334,6 +358,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _releaseController() async {
     _stopSpeedMeter();
+    unawaited(_liveSizeSub?.cancel());
+    _liveSizeSub = null;
     final old = _controller;
     final listener = _listener;
     _controller = null;
@@ -344,6 +370,31 @@ class _PlayerPageState extends State<PlayerPage> {
         await old.dispose();
       } catch (_) {}
     }
+  }
+
+  /// 订阅这个播放器实例的「真实画面尺寸」推送。
+  ///
+  /// 同一路流中途换片源（片头广告 16:9 → 正片 9:16）时，ExoPlayer 会报新的宽高，
+  /// 这里立刻改布局比例，正片就不会再被广告的比例拉伸；
+  /// 「跟随视频」方向模式下顺带把屏幕也转到匹配的方向。
+  void _watchVideoSize(VideoPlayerController controller, int session) {
+    // playerId 在 video_player 里被标了 @visibleForTesting（其实一直是公共字段），
+    // 这里需要它和 Android 侧的播放器实例对上号，只能忽略这条 lint。
+    // ignore: invalid_use_of_visible_for_testing_member
+    final playerId = controller.playerId;
+    if (playerId <= 0) return;
+    unawaited(_liveSizeSub?.cancel());
+    _liveSizeSub = VideoSizeWatcher.watch(playerId).listen((update) {
+      if (!mounted || session != _session) return;
+      final previous = _liveSize;
+      final size = Size(update.width.toDouble(), update.height.toDouble());
+      final changedShape = previous == null ||
+          (previous.aspectRatio - size.aspectRatio).abs() >= 0.02;
+      setState(() => _liveSize = size);
+      if (changedShape && _aspectOverride == null) {
+        unawaited(_applyOrientation(size.aspectRatio));
+      }
+    });
   }
 
   String _describe(Object error) {
@@ -828,7 +879,7 @@ class _PlayerPageState extends State<PlayerPage> {
     });
     // 选竖屏比例（9:16、3:4）时把屏幕也转到竖屏，不然画面只是缩小一条、
     // 两边还留着大黑边；选宽屏比例则转回横屏。任何方向下都能选，不受当前方向限制。
-    final natural = _value.aspectRatio > 0 ? _value.aspectRatio : 16 / 9;
+    final natural = _naturalAspect;
     final effective = ratio ?? natural;
     _applyOrientation(effective);
   }
@@ -886,8 +937,8 @@ class _PlayerPageState extends State<PlayerPage> {
       _toast('还没开始播放');
       return;
     }
-    final natural = controller.value.aspectRatio;
-    final ratio = _aspectOverride ?? (natural > 0 ? natural : 16 / 9);
+    final natural = _naturalAspect;
+    final ratio = _aspectOverride ?? natural;
     final ok = await Pip.enter(aspectRatio: ratio);
     if (!mounted) return;
     if (ok) {
@@ -1136,7 +1187,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (controller == null || !controller.value.isInitialized) {
       return const ColoredBox(color: Colors.black);
     }
-    final natural = controller.value.aspectRatio <= 0 ? 16 / 9 : controller.value.aspectRatio;
+    final natural = _naturalAspect;
     return Center(
       child: AspectRatio(
         aspectRatio: _aspectOverride ?? natural,

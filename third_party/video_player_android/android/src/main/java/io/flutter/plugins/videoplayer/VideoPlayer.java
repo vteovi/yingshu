@@ -230,6 +230,34 @@ public abstract class VideoPlayer implements Messages.VideoPlayerInstanceApi {
     return exoPlayer;
   }
 
+  /**
+   * 供 Dart 布局使用的「正立后」画面尺寸。
+   *
+   * <p>与 {@code TextureExoPlayerEventListener#sendInitialized} 用同一套朝向判断：
+   * 当纹理由引擎自行裁剪/旋转时，{@link androidx.media3.common.VideoSize} 报的是旋转前的
+   * 解码尺寸，竖屏源（1920x1080 + 90 度旋转标记）必须把宽高对调，否则 Dart 侧会当成横屏。
+   *
+   * @return {width, height}；尺寸无效时返回 null。
+   */
+  @Nullable
+  public int[] getDisplaySize(@NonNull androidx.media3.common.VideoSize videoSize) {
+    int width = videoSize.width;
+    int height = videoSize.height;
+    if (width <= 0 || height <= 0) {
+      return null;
+    }
+    if (surfaceProducer != null && surfaceProducer.handlesCropAndRotation()) {
+      final Format format = exoPlayer.getVideoFormat();
+      final int rotation = format == null ? 0 : format.rotationDegrees;
+      if (rotation == 90 || rotation == 270) {
+        final int swap = width;
+        width = height;
+        height = swap;
+      }
+    }
+    return new int[] {width, height};
+  }
+
   public void dispose() {
     if (disposeHandler != null) {
       disposeHandler.onDispose();
