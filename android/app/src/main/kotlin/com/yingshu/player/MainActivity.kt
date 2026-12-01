@@ -62,6 +62,10 @@ class MainActivity : FlutterActivity() {
                     val aspect = call.argument<Double>("aspectRatio") ?: (16.0 / 9.0)
                     result.success(enterPip(aspect))
                 }
+                "updateAspect" -> {
+                    val aspect = call.argument<Double>("aspectRatio") ?: (16.0 / 9.0)
+                    result.success(updatePipAspect(aspect))
+                }
                 else -> result.notImplemented()
             }
         }
@@ -222,6 +226,35 @@ class MainActivity : FlutterActivity() {
                 @Suppress("DEPRECATION")
                 enterPictureInPictureMode()
                 true
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 播放中途画面比例变了（16:9 片头广告 → 9:16 正片）时同步画中画窗口的比例。
+     *
+     * 系统只会在 [PictureInPictureParams] 变化时重算小窗尺寸，所以正片来了要主动
+     * 重新 setPictureInPictureParams，小窗才能从横的变成竖的，而不是在 16:9 的窗口里
+     * 给竖屏画面留两条黑边。不在画中画里调用也无害：那只是把「下次进入时」的比例更新掉。
+     */
+    private fun updatePipAspect(aspect: Double): Boolean {
+        if (!pipSupported()) return false
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Android 允许的范围约 1/2.39 ~ 2.39，先夹一下再转 Rational
+                val clamped = aspect.coerceIn(1.0 / 2.39, 2.39)
+                val builder = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational((clamped * 1000).toInt(), 1000))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // Android 12+ 支持小窗动画式重排，横→竖不会闪一下
+                    builder.setSeamlessResizeEnabled(true)
+                }
+                setPictureInPictureParams(builder.build())
+                true
+            } else {
+                false
             }
         } catch (e: Exception) {
             false

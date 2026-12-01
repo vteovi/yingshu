@@ -394,6 +394,11 @@ class _PlayerPageState extends State<PlayerPage> {
       if (changedShape && _aspectOverride == null) {
         unawaited(_applyOrientation(size.aspectRatio));
       }
+      if (changedShape && _inPip) {
+        // 小窗里换片源：让系统重排小窗比例（横的广告 → 竖的正片），
+        // 否则正片会被塞进 16:9 的小窗，左右各留一条黑边。
+        unawaited(Pip.updateAspect(aspectRatio: _aspectOverride ?? size.aspectRatio));
+      }
     });
   }
 

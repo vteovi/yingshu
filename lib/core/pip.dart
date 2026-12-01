@@ -36,6 +36,19 @@ class Pip {
     }
   }
 
+  /// 已经在画中画里时，画面比例变了（16:9 广告 → 9:16 正片）就同步小窗比例，
+  /// 让系统把窗口从横的重新排成竖的，别在 16:9 小窗里给竖屏画面留两条黑边。
+  static Future<void> updateAspect({required double aspectRatio}) async {
+    final ratio = (!aspectRatio.isFinite || aspectRatio <= 0) ? 16 / 9 : aspectRatio;
+    try {
+      await _channel.invokeMethod<bool>('updateAspect', {
+        'aspectRatio': ratio,
+      });
+    } catch (_) {
+      // 老系统或个别 ROM 不支持动态改比例时静默忽略，小窗保持进入时的比例
+    }
+  }
+
   /// 监听画中画状态变化（进入 / 退出）。
   static void listen(void Function(bool inPip) listener) {
     _listener = listener;
