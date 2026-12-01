@@ -278,9 +278,10 @@ List<CmsSource> _parseJsonList(List<dynamic> raw) {
 /// TVBox 的 `type` 3/4 是 spider（需要 jar / drpy 插件，影枢跑不了），但大量配置
 /// 把**真实的 maccms 采集接口**放在 `ext` 里，这种照样能导入。
 CmsSource? _sourceFromMap(Map<String, dynamic> json) {
-  final type = json['type'];
-  // 0 = XML 接口，本应用只支持 JSON 版苹果CMS接口
-  if (type is int && type == 0) return null;
+  // TVBox 的站点类型：0 = XML 通用接口，1 = JSON（苹果CMS），2/3/4 = 爬虫。
+  // XML 站点以前整条被丢掉，现在按 XML 解析收下来（地址是 JSON 接口时，
+  // 请求阶段会自动补 `/at/xml/` 或 `&at=xml` 试一次）。
+  final isXmlSite = _isXmlSite(json['type']);
 
   final apiRaw = (json['api'] ?? json['apiUrl'] ?? json['api_url'] ?? '').toString().trim();
   final urlRaw = (json['url'] ?? '').toString().trim();
@@ -305,7 +306,19 @@ CmsSource? _sourceFromMap(Map<String, dynamic> json) {
     id: CmsSource.newSourceId(),
     name: name,
     api: api,
+    format: isXmlSite ? CmsSource.sourceFormatXml : CmsSource.sourceFormatAuto,
   );
+}
+
+/// 配置里的站点类型是否为 XML 通用接口：`type: 0` / `"0"` / `"xml"`。
+bool _isXmlSite(dynamic type) {
+  if (type is int) return type == 0;
+  if (type is num) return type.toInt() == 0;
+  if (type is String) {
+    final value = type.trim().toLowerCase();
+    return value == '0' || value == 'xml';
+  }
+  return false;
 }
 
 /// 看起来就是一个能直接用的采集接口：http 地址，且不是脚本 / 配置 / 多域名列表。

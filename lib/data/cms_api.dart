@@ -87,6 +87,14 @@ class SearchHit {
   final VodItem vod;
 }
 
+/// 一次要尝试的请求：地址 + 查询参数。
+class _RequestPlan {
+  const _RequestPlan(this.uri, this.params);
+
+  final Uri uri;
+  final Map<String, dynamic> params;
+}
+
 /// 苹果CMS v10 采集接口客户端。
 ///
 /// 约定参数：
@@ -300,6 +308,26 @@ class CmsApi {
       throw CmsException('接口地址不合法：$apiUrl');
     }
 
+    // XML 源的地址写法很杂：直接是 `…/at/xml/`、需要补 `/at/xml/` 的，
+    // 或者给的是 JSON 接口地址但支持 `&at=xml`。按顺序试，第一份能解析出
+    // 数据的就用它；强制 JSON 时不试这些变体。
+    final plans = _requestPlans(uri, params, format);
+    CmsException? lastError;
+    for (final plan in plans) {
+      try {
+        return await _requestOnce(plan.uri, plan.params, format: format);
+      } on CmsException catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError ?? CmsException('接口请求失败');
+  }
+
+  Future<Map<String, dynamic>> _requestOnce(
+    Uri uri,
+    Map<String, dynamic> params, {
+    String format = CmsSource.sourceFormatAuto,
+  }) async {
     Response<String> response;
     try {
       response = await _dio.get<String>(
@@ -337,6 +365,40 @@ class CmsApi {
       throw CmsException(msg.isEmpty ? '接口返回异常（code=$code）' : msg);
     }
     return map;
+  }
+
+  /// 按格式决定要试哪几种地址写法：
+  /// - 强制 JSON：只请求原地址；
+  /// - 强制 XML / 自动：原地址失败后，再试「路径补 `/at/xml/`」和「加 `&at=xml`」。
+  List<_RequestPlan> _requestPlans(
+    Uri uri,
+    Map<String, dynamic> params,
+    String format,
+  ) {
+    final plans = <_RequestPlan>[_RequestPlan(uri, params)];
+    if (format == CmsSource.sourceFormatJson) return plans;
+
+    final path = uri.path.toLowerCase();
+    final alreadyXml = path.contains('at/xml') || params.containsKey('at');
+    if (alreadyXml) return plans;
+
+    final atXmlPath = _atXmlPath(uri);
+    if (atXmlPath != null) plans.add(_RequestPlan(atXmlPath, params));
+
+    // 苹果CMS 官方文档：JSON 接口加 `&at=xml` 也返回老版 XML。
+    plans.add(_RequestPlan(uri, {...params, 'at': 'xml'}));
+    return plans;
+  }
+
+  Uri? _atXmlPath(Uri uri) {
+    final path = uri.path;
+    if (!path.toLowerCase().contains('provide/vod')) return null;
+    final replaced = path.replaceFirst(
+      RegExp(r'provide/vod/?', caseSensitive: false),
+      'provide/vod/at/xml/',
+    );
+    if (replaced == path) return null;
+    return uri.replace(path: replaced);
   }
 
   /// JSON 与 XML 两条解析通路：

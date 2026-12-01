@@ -4,7 +4,7 @@
 
 - 应用名：**影枢**（CineHub）
 - 包名：`com.yingshu.player`
-- 版本：`0.45.3+4503`
+- 版本：`0.46.0+4600`
 - 目标平台：Android / iOS / Windows / macOS（同一套代码）
 - 播放内核：`media_kit`（libmpv），支持 HLS(m3u8)、mp4 等直链
 - 订阅格式：`https://域名/api.php/provide/vod/`
@@ -111,6 +111,7 @@ tool/apply_branding.ps1 # 平台品牌信息与图标落地脚本
 - 批量导入四种方式：粘贴多行 `名称,接口地址`、粘贴 JSON / TVBox 配置、从订阅链接拉取、从本地 JSON/TXT 文件导入
 - 兼容 TVBox 配置：`sites` 里的 `api` / `ext` 自动换算成苹果CMS接口，`urls` 里的子配置会逐层拉取（最多 3 层）
 - 接口格式可选「自动 / JSON / XML」：自动模式先按 JSON 解析、失败再按 XML 解析，`api.php/provide/vod/at/xml/` 这类 XML 源可直接用
+- TVBox 的 `type: 0`（XML 通用接口）站点不再被跳过：导入时标成 XML 源；地址只写到 `/api.php/provide/vod/` 的，请求会自动补 `/at/xml/`，再退一步加 `&at=xml` 重试，三种写法都试过才判失败
 - 一键复制全部源配置为 JSON
 - 删除源时连带清理该源的收藏与历史
 - 批量检测可用性（右上角「检测」按钮）：并发 4 路探测，卡片上标「可用 / 不可用 / 未检测」并附延迟与失败原因；测完自动把可用源启用并排到前面、不可用源关闭并排到后面，结果落盘，重启后仍保留
