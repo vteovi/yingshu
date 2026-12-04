@@ -201,6 +201,10 @@ class AppState extends ChangeNotifier {
   /// 播放页是否显示实时下载（缓冲）速度。
   bool _showSpeedMeter = false;
 
+  /// 外挂字幕字号档位：0 小 / 1 标准 / 2 大 / 3 特大。
+  /// 播放页按画面短边换算实际磅值，横屏全屏、竖屏半屏都协调。
+  int _subtitleSize = 1;
+
   /// 搜索结果是否自动加载下一页（滚到底自动加载）。
   /// 默认关闭 = 底部显示「加载更多」，由用户点；打开 = 滑到底自动续页。
   bool _autoLoadMore = false;
@@ -245,6 +249,9 @@ class AppState extends ChangeNotifier {
   double get boostRate => _boostRate;
   bool get showViewSwitch => _showViewSwitch;
   bool get showSpeedMeter => _showSpeedMeter;
+
+  /// 外挂字幕字号档位（0–3），播放页据此换算磅值。
+  int get subtitleSize => _subtitleSize;
   bool get autoLoadMore => _autoLoadMore;
   String get externalPlayerPackage => _externalPlayerPackage;
   String get externalPlayerLabel => _externalPlayerLabel;
@@ -592,6 +599,7 @@ class AppState extends ChangeNotifier {
     _showSpeedMeter = settings['showSpeedMeter'] is bool
         ? settings['showSpeedMeter'] as bool
         : false;
+    _subtitleSize = _parseSubtitleSize(settings['subtitleSize']);
     _autoLoadMore = settings['autoLoadMore'] is bool
         ? settings['autoLoadMore'] as bool
         : false;
@@ -657,6 +665,13 @@ class AppState extends ChangeNotifier {
       default:
         return ThemeMode.system;
     }
+  }
+
+  /// 外挂字幕字号档位：只有 0~3 四档，非法值回落到「标准」。
+  static int _parseSubtitleSize(Object? raw) {
+    final value = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+    if (value == null) return 1;
+    return value.clamp(0, 3);
   }
 
   // ------------------------------------------------------------------ 订阅源
@@ -1102,6 +1117,7 @@ class AppState extends ChangeNotifier {
         'boostRate': _boostRate,
         'showViewSwitch': _showViewSwitch,
         'showSpeedMeter': _showSpeedMeter,
+        'subtitleSize': _subtitleSize,
       },
     );
     return scopes == null ? data : data.filtered(scopes);
@@ -1538,6 +1554,10 @@ class AppState extends ChangeNotifier {
         _showSpeedMeter = settings['showSpeedMeter'] as bool;
         appliedSettings++;
       }
+      if (settings.containsKey('subtitleSize')) {
+        _subtitleSize = _parseSubtitleSize(settings['subtitleSize']);
+        appliedSettings++;
+      }
       if (settings['autoLoadMore'] is bool) {
         _autoLoadMore = settings['autoLoadMore'] as bool;
         appliedSettings++;
@@ -1896,6 +1916,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setSubtitleSize(int size) async {
+    final next = size.clamp(0, 3);
+    if (_subtitleSize == next) return;
+    _subtitleSize = next;
+    await _persistSettings();
+    notifyListeners();
+  }
+
   Future<void> setAutoLoadMore(bool value) async {
     if (_autoLoadMore == value) return;
     _autoLoadMore = value;
@@ -1968,6 +1996,7 @@ class AppState extends ChangeNotifier {
         'boostRate': _boostRate,
         'showViewSwitch': _showViewSwitch,
         'showSpeedMeter': _showSpeedMeter,
+        'subtitleSize': _subtitleSize,
         'autoLoadMore': _autoLoadMore,
         'externalPlayerPackage': _externalPlayerPackage,
         'externalPlayerLabel': _externalPlayerLabel,

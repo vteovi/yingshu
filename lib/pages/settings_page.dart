@@ -369,6 +369,19 @@ class SettingsPage extends StatelessWidget {
                 value: app.showSpeedMeter,
                 onChanged: (value) => app.setShowSpeedMeter(value),
               ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.subtitles_outlined),
+                title: const Text('外挂字幕字号'),
+                subtitle: Text(
+                  '当前：${_subtitleSizeLabel(app.subtitleSize)}，播放页按画面大小自适应',
+                  style: TextStyle(
+                      fontSize: 12, color: context.palette.textSecondary),
+                ),
+                trailing:
+                    Icon(Icons.chevron_right, color: context.palette.textFaint),
+                onTap: () => _pickSubtitleSize(context, app),
+              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -762,6 +775,68 @@ String _formatRate(double value) {
   if (rounded.endsWith('0')) return rounded.substring(0, rounded.length - 1);
   return rounded;
 }
+
+/// 外挂字幕字号四档：小 / 标准 / 大 / 特大
+const List<String> _kSubtitleSizeLabels = ['小', '标准', '大', '特大'];
+const List<String> _kSubtitleSizeHints = [
+  '画面短边的 3.2%，小屏不挡画面',
+  '画面短边的 4.0%，默认',
+  '画面短边的 4.8%，躺床上看更省眼',
+  '画面短边的 5.8%，字幕占画面多，适合远看',
+];
+
+String _subtitleSizeLabel(int level) =>
+    _kSubtitleSizeLabels[level.clamp(0, _kSubtitleSizeLabels.length - 1)];
+
+/// 字幕字号选择：底部弹出面板，点一档直接生效。
+Future<void> _pickSubtitleSize(BuildContext context, AppState app) async {
+  final current = app.subtitleSize;
+  final picked = await showModalBottomSheet<int>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheetContext) {
+      final palette = sheetContext.palette;
+      final primary = Theme.of(sheetContext).colorScheme.primary;
+      return SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '外挂字幕字号',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+            for (var i = 0; i < _kSubtitleSizeLabels.length; i++)
+              ListTile(
+                title: Text(_kSubtitleSizeLabels[i]),
+                subtitle: Text(
+                  _kSubtitleSizeHints[i],
+                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
+                ),
+                trailing: i == current
+                    ? Icon(Icons.check_rounded, color: primary)
+                    : null,
+                onTap: () => Navigator.of(sheetContext).pop(i),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      );
+    },
+  );
+  if (picked == null) return;
+  await app.setSubtitleSize(picked);
+}
+
 
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle(this.text);

@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
+// media_kit 自己也导出一个 SubtitleTrack（内核字幕轨道），和本工程的外挂字幕
+// 模型重名；这里只做外挂字幕，把内核那个隐藏掉，避免歧义。
+import 'package:media_kit/media_kit.dart' hide SubtitleTrack;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 
@@ -11,7 +13,9 @@ import '../core/constants.dart';
 import '../core/hls_probe.dart';
 import '../core/play_resolver.dart';
 import '../models/episode.dart';
+import '../models/subtitle.dart';
 import '../state/app_state.dart';
+import '../widgets/subtitle_sheet.dart';
 
 /// 桌面端（Windows / Linux / macOS）是否走 media_kit 播放器。
 ///
@@ -89,6 +93,16 @@ class _DesktopPlayerPageState extends State<DesktopPlayerPage> {
 
   bool _episodePanel = false;
 
+  // ---------------------------------------------------------------- 外挂字幕
+  /// 当前挂载的外挂字幕；null = 没挂字幕。
+  SubtitleTrack? _subtitle;
+
+  /// 字幕层按画面真实比例居中，换片源（广告 16:9 → 正片 9:16）跟着变。
+  VideoParams _videoParams = const VideoParams();
+
+  /// 面板里调一次偏移就自增一次，让字幕层当场重画（暂停时内核不再推送进度）。
+  final ValueNotifier<int> _subtitleRev = ValueNotifier<int>(0);
+
   @override
   void initState() {
     super.initState();
@@ -130,6 +144,10 @@ class _DesktopPlayerPageState extends State<DesktopPlayerPage> {
         _loading = false;
         _error = message.isEmpty ? '播放失败（内核没有给出原因）' : message;
       });
+    }));
+    _subs.add(_player.stream.videoParams.listen((value) {
+      if (!mounted) return;
+      setState(() => _videoParams = value);
     }));
   }
 
@@ -227,7 +245,11 @@ class _DesktopPlayerPageState extends State<DesktopPlayerPage> {
   Future<void> _switchEpisode(int index) async {
     if (index < 0 || index >= widget.episodes.length || index == _index) return;
     await _saveProgress();
-    setState(() => _index = index);
+    setState(() {
+      _index = index;
+      // 字幕按单集时间轴压的，换集要清掉，免得把上一集的台词显示到新片源上
+      _subtitle = null;
+    });
     _episodePanel = false;
     await _openCurrent();
   }
@@ -322,7 +344,93 @@ class _DesktopPlayerPageState extends State<DesktopPlayerPage> {
       sub.cancel();
     }
     _player.dispose();
+    _subtitleRev.dispose();
     super.dispose();
+  }
+
+  // ------------------------------------------------------------------ 字幕
+
+  /// 画面真实比例：优先用内核报的显示宽高，取不到时按 16:9 兜底。
+  double get _videoAspect {
+    final p = _videoParams;
+    final a = p.aspect;
+    if (a != null && a > 0) return a;
+    final w = p.dw ?? p.w;
+    final h = p.dh ?? p.h;
+    if (w != null && h != null && w > 0 && h > 0) return w / h;
+    return 16 / 9;
+  }
+
+  /// 打开在线字幕面板：搜索、下载、加载，以及已加载字幕的时间轴微调。
+  Future<void> _openSubtitleSheet() async {
+    _showControls();
+    final pick = await showSubtitleSearchSheet(
+      context: context,
+      title: widget.vodName,
+      current: _subtitle,
+      onOffsetChanged: () => _subtitleRev.value++,
+    );
+    if (!mounted || pick == null) return;
+    setState(() => _subtitle = pick.track);
+  }
+
+  /// 画面上的字幕层：按画面区（而不是整窗口）居中，字幕不会飘到黑边里。
+  Widget _buildSubtitleLayer(Size area) {
+    final track = _subtitle;
+    if (track == null || track.isEmpty) return const SizedBox.shrink();
+    final fontSize = _subtitleFontSize(area);
+    return AnimatedBuilder(
+      animation: _subtitleRev,
+      builder: (context, _) {
+        final cue = track.cueAt(_position.inMilliseconds);
+        if (cue == null) return const SizedBox.shrink();
+        return IgnorePointer(
+          child: Align(
+            alignment: const Alignment(0, 0.82),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  _subtitleText(cue.text, fontSize, outlined: true),
+                  _subtitleText(cue.text, fontSize, outlined: false),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _subtitleText(String text, double fontSize, {required bool outlined}) {
+    return Text(
+      text,
+      textAlign: TextAlign.center,
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: fontSize,
+        height: 1.28,
+        fontWeight: FontWeight.w600,
+        color: outlined ? null : Colors.white,
+        foreground: outlined
+            ? (Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = fontSize * 0.16
+              ..strokeJoin = StrokeJoin.round
+              ..color = Colors.black)
+            : null,
+      ),
+    );
+  }
+
+  /// 字幕字号按画面短边换算，档位来自设置页（小 / 标准 / 大 / 特大）。
+  double _subtitleFontSize(Size area) {
+    const fractions = [0.032, 0.040, 0.048, 0.058];
+    final level = (_state?.subtitleSize ?? 1).clamp(0, 3);
+    final shortSide = area.isEmpty ? 360.0 : area.shortestSide;
+    return (shortSide * fractions[level]).clamp(11.0, 48.0);
   }
 
   @override
@@ -364,10 +472,25 @@ class _DesktopPlayerPageState extends State<DesktopPlayerPage> {
             fit: StackFit.expand,
             children: [
               Center(
-                child: Video(
-                  controller: _video,
-                  controls: NoVideoControls,
-                  fit: BoxFit.contain,
+                child: AspectRatio(
+                  aspectRatio: _videoAspect,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final area =
+                          Size(constraints.maxWidth, constraints.maxHeight);
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Video(
+                            controller: _video,
+                            controls: NoVideoControls,
+                            fit: BoxFit.contain,
+                          ),
+                          _buildSubtitleLayer(area),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
               if (_loading) const Center(child: CircularProgressIndicator()),
@@ -606,6 +729,17 @@ class _DesktopPlayerPageState extends State<DesktopPlayerPage> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  IconButton(
+                    onPressed: _openSubtitleSheet,
+                    icon: Icon(
+                      _subtitle == null
+                          ? Icons.subtitles_outlined
+                          : Icons.subtitles_rounded,
+                      color: _subtitle == null ? _kTextDim : _kAccent,
+                      size: 20,
+                    ),
+                    tooltip: '字幕（已挂载可点此更换）',
+                  ),
                   IconButton(
                     onPressed: () =>
                         setState(() => _episodePanel = !_episodePanel),

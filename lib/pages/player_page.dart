@@ -16,8 +16,10 @@ import '../core/screen_wake.dart';
 import '../core/speed_meter.dart';
 import '../core/video_size_watcher.dart';
 import '../models/episode.dart';
+import '../models/subtitle.dart';
 import '../state/app_state.dart';
 import '../theme/app_palette.dart';
+import '../widgets/subtitle_sheet.dart';
 
 /// 播放页配色：视频页恒为深色底，所以这里的文字/图标不跟随应用主题，
 /// 统一用白系颜色，保证在暗画面上也看得清。
@@ -130,6 +132,17 @@ class _PlayerPageState extends State<PlayerPage> {
   // ---------------------------------------------------------------- 画中画
   bool _pipSupported = false;
   bool _inPip = false;
+
+  // ---------------------------------------------------------------- 外挂字幕
+  /// 当前挂载的外挂字幕；null = 没挂字幕。
+  ///
+  /// 字幕是 App 自己在画面上叠加的文字层，不走播放内核的字幕轨道，
+  /// 所以换片源、切线路都不受原生播放器实现影响。
+  SubtitleTrack? _subtitle;
+
+  /// 面板里调一次时间轴偏移就自增一次，用来让字幕层立刻重画 ——
+  /// 暂停状态下视频控制器不会再发通知，不主动通知就看不到变化。
+  final ValueNotifier<int> _subtitleRev = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -453,7 +466,12 @@ class _PlayerPageState extends State<PlayerPage> {
     if (index < 0 || index >= widget.episodes.length || index == _index) return;
     await _saveProgress();
     if (!mounted) return;
-    setState(() => _index = index);
+    setState(() {
+      _index = index;
+      // 字幕是按单集时间轴压的，换集必须清掉，否则会把上一集的台词
+      // 显示在新一集上
+      _subtitle = null;
+    });
     await _openCurrent();
     await _saveProgress();
   }
@@ -1123,6 +1141,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _hudTimer?.cancel();
     _session++;
     _releaseController();
+    _subtitleRev.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     super.dispose();
@@ -1196,9 +1215,107 @@ class _PlayerPageState extends State<PlayerPage> {
     return Center(
       child: AspectRatio(
         aspectRatio: _aspectOverride ?? natural,
-        child: VideoPlayer(controller),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // 字幕按**画面区**而不是整屏排布：画面两侧有黑边时，
+            // 字幕仍然压在画面上，不会飘到黑边里
+            final area = Size(constraints.maxWidth, constraints.maxHeight);
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                VideoPlayer(controller),
+                _buildSubtitleLayer(area),
+              ],
+            );
+          },
+        ),
       ),
     );
+  }
+
+  /// 打开在线字幕面板：搜索、下载、加载，以及已加载字幕的时间轴微调。
+  Future<void> _openSubtitleSheet() async {
+    _showControls();
+    final pick = await showSubtitleSearchSheet(
+      context: context,
+      // 用片名而不是集名搜索：「庆余年」比「庆余年 第01集」命中率高得多
+      title: widget.vodName,
+      current: _subtitle,
+      // 面板里改一次偏移就戳一下，暂停状态下画面也能立刻对齐
+      onOffsetChanged: () => _subtitleRev.value++,
+    );
+    // null = 点了面板外面取消。偏移可能已经在面板里调过，那是实时生效的，
+    // 这里不用再做什么。
+    if (!mounted || pick == null) return;
+    setState(() => _subtitle = pick.track);
+    if (!mounted) return;
+    _toast(pick.track == null ? '已关闭字幕' : '字幕已加载');
+  }
+
+  /// 画面上的字幕层。
+  ///
+  /// 同时监听控制器与 [_subtitleRev]：前者让字幕跟着进度走（约 100ms 一次），
+  /// 后者负责暂停时调整偏移后的即时重画。只有这一小块重建，不会带着整个
+  /// 播放页每帧刷新。
+  Widget _buildSubtitleLayer(Size area) {
+    final track = _subtitle;
+    if (track == null || track.isEmpty) return const SizedBox.shrink();
+    final fontSize = _subtitleFontSize(area);
+    return AnimatedBuilder(
+      animation: Listenable.merge([_controller, _subtitleRev]),
+      builder: (context, _) {
+        final cue = track.cueAt(_position.inMilliseconds);
+        if (cue == null) return const SizedBox.shrink();
+        return IgnorePointer(
+          child: Align(
+            // 略靠下但留余量：全屏时正好压在控制层上方，不挡进度条
+            alignment: const Alignment(0, 0.82),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  // 描边层：纯白字压在浅色画面上会糊掉，加一圈黑边
+                  _subtitleText(cue.text, fontSize, outlined: true),
+                  _subtitleText(cue.text, fontSize, outlined: false),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _subtitleText(String text, double fontSize, {required bool outlined}) {
+    return Text(
+      text,
+      textAlign: TextAlign.center,
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: fontSize,
+        height: 1.28,
+        fontWeight: FontWeight.w600,
+        color: outlined ? null : Colors.white,
+        foreground: outlined
+            ? (Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = fontSize * 0.16
+              ..strokeJoin = StrokeJoin.round
+              ..color = Colors.black)
+            : null,
+      ),
+    );
+  }
+
+  /// 字幕字号按**画面短边**换算：横屏全屏、竖屏小窗、半屏右栏都协调。
+  /// 档位来自设置页（小 / 标准 / 大 / 特大）。
+  double _subtitleFontSize(Size area) {
+    const fractions = [0.032, 0.040, 0.048, 0.058];
+    final level = (_state?.subtitleSize ?? 1).clamp(0, 3);
+    final shortSide = area.isEmpty ? 360.0 : area.shortestSide;
+    return (shortSide * fractions[level]).clamp(11.0, 42.0);
   }
 
   Widget _buildHud() {
@@ -1389,6 +1506,17 @@ class _PlayerPageState extends State<PlayerPage> {
                             style: const TextStyle(fontSize: 11, color: _kTextDim),
                           ),
                         ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: _subtitle == null ? '字幕' : '字幕（已挂载，点此更换）',
+                      onPressed: _openSubtitleSheet,
+                      icon: Icon(
+                        _subtitle == null
+                            ? Icons.subtitles_outlined
+                            : Icons.subtitles_rounded,
+                        size: 22,
+                        color: _subtitle == null ? _kText : _kAccent,
                       ),
                     ),
                     IconButton(
