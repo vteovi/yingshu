@@ -751,6 +751,24 @@ class _DetailPageState extends State<DetailPage> {
         ),
         child: Row(
           children: [
+            // 应用内 / 外部播放的切换开关放在「立即播放」左边，
+            // 位置和播放方式绑定在一起，点之前就能看出会交给谁播
+            IconButton.filledTonal(
+              isSelected: app.vodPlayExternal,
+              style: IconButton.styleFrom(
+                foregroundColor: app.vodPlayExternal
+                    ? const Color(0xFF4D8DFF)
+                    : null,
+              ),
+              tooltip: app.vodPlayExternal
+                  ? '外部播放（点一下回到应用内）'
+                  : '应用内播放（点一下改为外部播放）',
+              onPressed: groups.isEmpty ? null : () => _togglePlayMode(app),
+              icon: Icon(app.vodPlayExternal
+                  ? Icons.open_in_new_rounded
+                  : Icons.smart_display_outlined),
+            ),
+            const SizedBox(width: 8),
             Expanded(
               child: FilledButton.icon(
                 onPressed: (groups.isEmpty || _openingExternal)
@@ -769,22 +787,6 @@ class _DetailPageState extends State<DetailPage> {
                 label:
                     Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filledTonal(
-              isSelected: app.vodPlayExternal,
-              style: IconButton.styleFrom(
-                foregroundColor: app.vodPlayExternal
-                    ? const Color(0xFF4D8DFF)
-                    : null,
-              ),
-              tooltip: app.vodPlayExternal
-                  ? '外部播放（点一下回到应用内）'
-                  : '应用内播放（点一下改为外部播放）',
-              onPressed: groups.isEmpty ? null : () => _togglePlayMode(app),
-              icon: Icon(app.vodPlayExternal
-                  ? Icons.open_in_new_rounded
-                  : Icons.smart_display_outlined),
             ),
             const SizedBox(width: 8),
             IconButton.filledTonal(
